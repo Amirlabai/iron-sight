@@ -1,6 +1,9 @@
 # IRON SIGHT | Tactical Airspace Defense Dashboard
 
-![IRON SIGHT](dashboard/public/favicon.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo/iron-sight-horizontal-reversed.svg">
+  <img src="docs/brand/logo/iron-sight-horizontal-color.svg" alt="IRON SIGHT" width="420">
+</picture>
 
 **Iron Sight** is an advanced, high-fidelity tactical monitoring system designed for real-time tracking, clustering, and analysis of aerial threats over Israel. It provides a strategic common operating picture (COP) by integrating live data feeds with historical intelligence.
 

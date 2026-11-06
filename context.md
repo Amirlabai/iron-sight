@@ -77,6 +77,8 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 
 ## Key docs
 
+- Brand / logo kit and usage rules: [docs/brand/README.md](docs/brand/README.md)
+
 - Deploy: [.milestone/backend_render_vercel_deploy.md](.milestone/backend_render_vercel_deploy.md)
 - Push/SW: [.milestone/dashboard_push_sw_deploy.md](.milestone/dashboard_push_sw_deploy.md)
 - Signal Flare review: [REVIEW-STATUS-SIGNAL-FLARE.md](REVIEW-STATUS-SIGNAL-FLARE.md)

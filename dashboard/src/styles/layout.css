@@ -96,6 +96,11 @@ html[data-theme='light'] .premium-header {
     gap: 15px;
 }
 
+.logo-section picture {
+    display: flex;
+    flex-shrink: 0;
+}
+
 .logo-section h1 {
     font-size: 24px;
     font-weight: 700;

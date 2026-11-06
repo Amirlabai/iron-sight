@@ -37,7 +37,7 @@ function SplashScreen({ progress }) {
     <div className="splash-screen" role="status" aria-live="polite" aria-busy="true">
       <div className="radar-scanner">
         <div className="sweep" />
-        <img src="/favicon.png" className="splash-logo-img" alt="IRON SIGHT LOGO" />
+        <img src="/logo-splash.svg" className="splash-logo-img" alt="IRON SIGHT LOGO" />
       </div>
       <div className="boot-sequence">
         <div className="terminal-line"><Terminal size={14} /> ESTABLISHING SECURE UPLINK...</div>
@@ -131,11 +131,15 @@ function TacticalDashboard() {
         <header className="premium-header" aria-hidden={!isReady}>
           <div className="header-bar">
             <div className="logo-section">
-              <img
-                src="/favicon.png"
-                className={`logo-img ${liveEvents.length > 0 ? 'alert-pulse' : ''}`}
-                alt="IRON SIGHT"
-              />
+              <picture>
+                {/* 12 px mobile header needs the simplified micro cut */}
+                <source media="(max-width: 1024px)" srcSet="/logo-mark-micro.svg" />
+                <img
+                  src="/logo-mark.svg"
+                  className={`logo-img ${liveEvents.length > 0 ? 'alert-pulse' : ''}`}
+                  alt="IRON SIGHT"
+                />
+              </picture>
               <h1>IRON SIGHT</h1>
               <span className="version-badge">{viewMode === 'archive' ? 'ARCHIVE' : (viewMode === 'timeframe' ? 'TIMEFRAME' : __APP_VERSION__)}</span>
             </div>
