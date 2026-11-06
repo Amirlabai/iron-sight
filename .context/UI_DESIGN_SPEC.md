@@ -31,7 +31,8 @@ This document defines the mandatory UI design standards and color palettes for t
 
 ### **A. SPLASH SCREEN (Boot Sequence)**
 *   **Radar Scanner**: Conic-gradient "sweep" animation (2s linear).
-*   **Logo Glow**: Pulse animation on `/favicon.png`.
+*   **Logo Glow**: Pulse animation on `/logo-splash.svg` (header: `/logo-mark.svg`, `/logo-mark-micro.svg` at ≤1024 px).
+*   **Logo rules**: Colours, size cuts, clear space and misuse are defined in [docs/brand/README.md](../docs/brand/README.md). Regenerate assets from `docs/brand/source/`; do not hand-edit files in `public/`.
 *   **Terminal Lines**: JetBrains Mono log stream (Uplink, Geodata, Trajectory Engine).
 
 ### **B. TACTICAL HEADER**

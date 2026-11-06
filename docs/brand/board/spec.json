@@ -1,0 +1,32 @@
+{
+  "brand": "Iron Sight",
+  "tagline": "Live alert map for Israel",
+  "brief": "A live alert map for Israel that tracks, clusters and traces aerial threats. The mark has to read instantly on a phone during an alert, sit on the dark tactical dashboard, and survive at favicon size.",
+  "adjectives": ["vigilant", "precise", "fast", "calm"],
+  "criteria": "Success: reads as 'live tracking' at a glance, works at 16 px, in one colour and on the dark dashboard.",
+  "industry": "consumer-app",
+  "mockups": ["app-icon", "website", "favicon-tab", "readme", "social", "sticker"],
+  "nav": ["Live", "Archive", "Sandbox"],
+  "brand_color": "#ff4d4d",
+  "tile_color": "#0a0a0c",
+  "greyscale": false,
+  "designer": "Iron Sight",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Sweep Through",
+      "symbol": "../logo/iron-sight-symbol-color.svg",
+      "lockup": "../logo/iron-sight-horizontal-color.svg",
+      "symbol_on_tile": "../logo/iron-sight-symbol-small-reversed.svg",
+      "lockup_on_dark": "../logo/iron-sight-horizontal-reversed.svg",
+      "idea": "A sniper scope drawn as a radar screen: the sweep passes over the echo rings, a fresh contact sits behind its leading edge.",
+      "rationale": [
+        "Radar range rings and a scope reticle share one geometry, so the two ideas merge into one mark",
+        "The red sweep fades like a real radar trail; red contacts are the only accent",
+        "Three drawings (main, small, 16 px) keep the mark legible from header to browser tab"
+      ]
+    }
+  ],
+  "recommendation": "Sweep Through, with the small cut for app icons and the 16 px cut for the favicon.",
+  "next_steps": ["Swap the new icon set into dashboard/public", "Update the README image and og-image", "Run a trademark search before wider use"]
+}

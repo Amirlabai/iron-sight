@@ -1,12 +1,20 @@
 # Iron Sight — Status
 
-**Updated:** 2026-06-08
+**Updated:** 2026-11-06
 
 ## Current state
 
 Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`). Relay ingest operational. Alpha development.
 
 ## Recently completed
+
+### Logo and brand kit (2026-11-06)
+
+- New mark "Sweep Through": sniper-scope reticle drawn as a radar screen, red gradient sweep, red contact dots, fresh contact cut out of the sweep.
+- Kit in `docs/brand/`: logo masters (main / small / 16 px micro cuts; colour, flat, reversed, black, white), horizontal + stacked lockups with outlined Outfit Bold wordmark, icon set (ico, svg, apple-touch, 192/512, maskable, webmanifest, head snippet), presentation board, usage guide (`docs/brand/README.md`), regeneration script (`docs/brand/source/build_final.py`).
+- Concept sheets archived in `docs/brand/exploration/`; kit regenerates via `docs/brand/source/build_final.py` + `build_icons.py`.
+- Deployed: dashboard favicon (ico + svg), apple-touch, PWA icons incl. maskable, Android notification badge (`badge-96.png`), header logo (`logo-mark.svg`, micro cut at ≤1024 px), splash logo; history-fixer favicon. Removed stock Vite `favicon.svg`/`icons.svg` and old raster `favicon.png`.
+- `og-image.png` is now rendered on `prebuild` from `dashboard/scripts/assets/og-image.svg` (was a cover-crop of `icon-512.png`).
 
 ### Operator console (2026-06-08)
 
@@ -157,6 +165,8 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - Signal Flare scoped push shipped; review log in [REVIEW-STATUS-SIGNAL-FLARE.md](REVIEW-STATUS-SIGNAL-FLARE.md).
 
 ## Open / manual
+
+- [ ] Trademark search for the new logo before wider use.
 
 - [ ] Google Search Console — see [docs/GOOGLE_SEARCH_CONSOLE_SETUP.md](docs/GOOGLE_SEARCH_CONSOLE_SETUP.md)
 - [ ] Socket sync audit — [.open_work/socket_sync_review.md](.open_work/socket_sync_review.md)
