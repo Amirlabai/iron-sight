@@ -1,12 +1,22 @@
 # Iron Sight — Status
 
-**Updated:** 2026-11-06
+**Updated:** 2026-11-11
 
 ## Current state
 
 Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`). Relay ingest operational. Alpha development.
 
 ## Recently completed
+
+### Relay outage diagnosis + Telegram relay prototype (2026-11-11)
+
+- VPS relay (`63.250.61.251`) `/health` OK but `/alerts` 500: HFC API returns 403 to the Kamatera IP. Same `alert_relay.js` from a home Israeli connection returns 200 — block is per-IP, not code.
+- `backend/src/services/telegram_source.py`: reads the verified public channel `t.me/s/PikudHaOref_all` in-process and returns the same batch shape the relay did, so `ingest_relay_batch` is unchanged. No relay, Israeli IP or Telegram account needed. Enabled with `ALERT_SOURCE=telegram` (default `relay` keeps the old path); `TELEGRAM_ALERT_CHANNEL`, `TELEGRAM_POLL_SECONDS` (default 5). `main.py` relay/Telegram paths share `handle_batch`. Tests: `tests/test_telegram_source.py`.
+- Parser validated on 580 posts: 6 alert kinds mapped (missiles, hostileAircraftIntrusion, terroristInfiltration, earthQuake, newsFlash early warning, clearance); 7,223 city mentions, 0 unmatched against the backend city map (comma-containing names rejoined, 5 spelling aliases).
+- Clearances served once with `clearedCities`; cleared cities are dropped from active alerts so the backend does not re-detect them.
+- `relay_ingest._handle_clearance` fix (affects the relay path too): compares standardized names on both sides (multi-word cities never matched before), and uses `clearedCities` exactly when given, so a partial all-clear no longer ends events for uncleared cities in the same area. Covered by `tests/test_telegram_ingest_e2e.py`.
+- t.me/s throttling: 10 of 77 fetches timed out at a 3 s interval from a home IP; 8 of 8 OK at 5 s. A failed fetch skips one poll; health goes DEGRADED only after 30 s without a successful fetch.
+- [ ] Deploy: set `ALERT_SOURCE=telegram` on Render, confirm `TELEGRAM_BASELINE` in logs and one real alert end to end (watch `TELEGRAM_POST ... delay=`), then retire the Kamatera VPS.
 
 ### Logo and brand kit (2026-11-06)
 

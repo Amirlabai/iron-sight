@@ -1,0 +1,243 @@
+"""Alert source: Pikud HaOref's verified public Telegram channel.
+
+Replaces the Israeli-IP relay (the HFC API 403s datacenter IPs). Reads the
+channel's public web preview (t.me/s/<channel>) — no Telegram account and no
+Israeli IP needed, so it runs inside the Render backend.
+
+`poll()` returns a batch in the same shape the relay's GET /alerts returned
+({id, type, cities, instructions, alertDate}), so `ingest_relay_batch` is
+unchanged.
+
+Semantics:
+- Only posts published after startup are served (no history replay).
+- Alert posts stay in the batch for ACTIVE_WINDOW seconds; a repeated id with
+  the same cities is a no-op in the backend.
+- Clearance posts are served exactly once with `clearedCities`, so
+  `_handle_clearance` ends exactly the events whose cities were all cleared.
+  Cleared cities are removed from active alerts so they are not re-detected
+  after the ended event is purged.
+- Unrecognised posts are dropped.
+"""
+
+import html
+import logging
+import re
+import time
+from datetime import datetime, timezone
+
+import aiohttp
+
+from src.utils.text_utils import standardize_name
+
+logger = logging.getLogger("IronSightTerminal")
+
+CLEARANCE_TEXT = "האירוע הסתיים"
+CLEARANCE_MARKERS = ("הסתיים", "הוסר החשש")
+
+# Header keyword -> backend alert type, checked in order.
+TYPE_RULES = [
+    ("ירי רקטות וטילים", "missiles"),
+    ("חדירת כלי טיס עוין", "hostileAircraftIntrusion"),
+    ("חדירת מחבלים", "terroristInfiltration"),
+    ("רעידת אדמה", "earthQuake"),
+    ("מבזק", "newsFlash"),
+]
+
+# Official place names that contain commas (backend city map). Telegram prints
+# them inline in comma-separated lists, so they are rejoined.
+COMMA_NAMES = [
+    "אל עמארני, אל מסק", "אשדוד - א,ב,ד,ה", "אשדוד - ג,ו,ז", "אשדוד - ח,ט,י,יג,יד,טז",
+    "אשדוד -יא,יב,טו,יז,מרינה,סיטי", "גבים, מכללת ספיר", "דור, נחשולים", "זמרת, שובה",
+    "חוף גולן, צאלון", "חוף כורסי, לבנון, חלוקים", "חוף כינר, דוגה, דוגית",
+    "חיפה - כרמל, הדר ועיר תחתית", "יעבץ, יעף", "מבטחים, עמיעוז, ישע",
+    "מעגלים, גבעולים, מלילות", "מענית, גבעת חביבה", "נוף איילון, שעלבים",
+    "ניר עציון, ימין אורד", "עוזייר, רומאנה", "עין חרוד, תל יוסף", "צוחר, אוהד",
+    "קריית גת, כרמי גת", "רשפים, שלוחות, שלפים", "שדרות, איבים", "שדרות, איבים, ניר עם",
+]
+
+# Telegram spelling -> backend city-map spelling, where they differ.
+ALIASES = {
+    'בי"ס כרמים בנימינה': "בי'ס כרמים בנימינה",
+    'בית חג"י': "בית חג''י",
+    'חוות נוף אב"י': "חוות נוף אבי",
+    'מצפה זי"ו': "מצפה זיו",
+    "תקוע ד' וה'": "תקוע ד וה",
+}
+
+POST_RE = re.compile(
+    r'data-post="[^"/]+/(\d+)".*?tgme_widget_message_text[^>]*>(.*?)</div>.*?<time datetime="([^"]+)"',
+    re.S,
+)
+DATE_IN_HEADER = re.compile(r"\(\d{1,2}/\d{1,2}/\d{4}\)\s*\d{1,2}:\d{2}")
+# Shelter countdown suffix: "(15 שניות)", "(דקה וחצי)", "(3 דקות)", "(מיידי)".
+COUNTDOWN_SUFFIX = re.compile(r"\s*\((?:[^()]*(?:שני|דק)[^()]*|מיידי)\)\s*$")
+
+_ws = lambda s: re.sub(r"\s+", "", s)
+_COMMA_TOKENS = sorted(
+    ((name, [_ws(t) for t in name.split(",")]) for name in COMMA_NAMES),
+    key=lambda x: -len(x[1]),
+)
+
+
+def split_cities(line):
+    tokens = [t.strip() for t in line.split(",") if t.strip()]
+    keys = [_ws(t) for t in tokens]
+    out, i = [], 0
+    while i < len(tokens):
+        for name, parts in _COMMA_TOKENS:
+            if keys[i:i + len(parts)] == parts:
+                out.append(name)
+                i += len(parts)
+                break
+        else:
+            out.append(ALIASES.get(tokens[i], tokens[i]))
+            i += 1
+    return out
+
+
+def extract_posts(page):
+    """Return [(post_id, text, posted_at_utc)] from a t.me/s HTML page, oldest first."""
+    posts = []
+    for pid, body, dt in POST_RE.findall(page):
+        body = re.sub(r"<br\s*/?>", "\n", body)
+        text = html.unescape(re.sub(r"<[^>]+>", "", body)).strip()
+        posts.append((int(pid), text, datetime.fromisoformat(dt)))
+    return sorted(posts)
+
+
+def parse_post(pid, text, posted_at, tz=None):
+    """Return an alert dict, a clearance dict (kind="clearance"), or None."""
+    lines = [l.strip() for l in text.split("\n") if l.strip()]
+    if not lines:
+        return None
+    header = DATE_IN_HEADER.sub("", lines[0]).strip()
+    body = lines[1:]
+
+    # Area blocks are paragraphs: "אזור X" then one or more city lines (one per
+    # shelter countdown). A city line may start with "אזור תעשייה", so only the
+    # first line of a paragraph is a region header.
+    areas, cities = [], []
+    for para in re.split(r"\n\s*\n", text)[1:]:
+        plines = [l.strip() for l in para.split("\n") if l.strip()]
+        if len(plines) < 2 or not plines[0].startswith("אזור "):
+            continue
+        areas.append(plines[0][len("אזור "):].strip())
+        for line in plines[1:]:
+            cities.extend(split_cities(COUNTDOWN_SUFFIX.sub("", line)))
+
+    alert_date = posted_at.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S")
+    if "עדכון" in header or header == CLEARANCE_TEXT:
+        if not any(m in text for m in CLEARANCE_MARKERS):
+            return None  # e.g. earthquake "return to buildings" guidance
+        std = [standardize_name(c) or "" for c in cities]
+        return {
+            "kind": "clearance",
+            "id": f"tg-{pid}",
+            "type": "newsFlash",
+            "cities": [],
+            "instructions": f"{CLEARANCE_TEXT} | " + " | ".join(areas + std),
+            "alertDate": alert_date,
+            "clearedCities": cities,
+        }
+
+    a_type = next((t for k, t in TYPE_RULES if k in header), None)
+    if a_type is None and "התקרבו למרחב מוגן" in text:
+        a_type = "newsFlash"
+    if a_type is None or (not cities and a_type != "earthQuake"):
+        return None
+    instructions = next((l for l in reversed(body) if "מרחב" in l or "שטח פתוח" in l), "")
+    return {
+        "kind": "alert",
+        "id": f"tg-{pid}",
+        "type": a_type,
+        "cities": cities,
+        "instructions": instructions,
+        "alertDate": alert_date,
+    }
+
+
+class TelegramAlertSource:
+    def __init__(self, channel, poll_seconds=5.0, active_window=90, max_post_age=300,
+                 stale_after=30, tz=None):
+        self.channel = channel
+        self.poll_seconds = poll_seconds
+        self.active_window = active_window
+        self.max_post_age = max_post_age
+        self.stale_after = stale_after
+        self.tz = tz
+        self.url = f"https://t.me/s/{channel}"
+        self.last_id = None
+        self.alerts = {}  # id -> (alert, expires_at)
+        self.pending_clearances = []
+        self.last_fetch = 0.0
+        self.last_ok = None
+        self.last_error = None
+
+    @property
+    def healthy(self):
+        return self.last_ok is not None and time.time() - self.last_ok <= self.stale_after
+
+    async def _fetch(self, session, after=None):
+        url = self.url + (f"?after={after}" if after else "")
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            if resp.status != 200:
+                raise aiohttp.ClientResponseError(
+                    resp.request_info, resp.history, status=resp.status, message="t.me preview"
+                )
+            return extract_posts(await resp.text())
+
+    async def poll(self, session):
+        """Fetch new posts (at most every poll_seconds) and return the current batch."""
+        now = time.time()
+        if now - self.last_fetch >= self.poll_seconds:
+            self.last_fetch = now
+            try:
+                await self._ingest(session, now)
+                self.last_ok, self.last_error = now, None
+            except Exception as e:  # network, throttling, markup change
+                self.last_error = f"{type(e).__name__}: {e}"
+                logger.warning(f"TELEGRAM_FETCH_FAILED: {self.last_error}")
+        return self._batch(now)
+
+    async def _ingest(self, session, now):
+        posts = await self._fetch(session)
+        if self.last_id is None:
+            self.last_id = posts[-1][0] if posts else 0
+            logger.info(f"TELEGRAM_BASELINE: channel={self.channel} last_post={self.last_id} (history ignored)")
+            return
+        if posts and posts[0][0] > self.last_id + 1:
+            posts = await self._fetch(session, after=self.last_id) + posts  # burst gap
+        for pid, text, posted_at in sorted({p[0]: p for p in posts}.values()):
+            if pid <= self.last_id:
+                continue
+            self.last_id = pid
+            age = (datetime.now(timezone.utc) - posted_at).total_seconds()
+            if age > self.max_post_age:
+                logger.info(f"TELEGRAM_SKIP_OLD: post {pid} age={age:.0f}s")
+                continue
+            parsed = parse_post(pid, text, posted_at, self.tz)
+            if parsed is None:
+                logger.info(f"TELEGRAM_SKIP: post {pid} unrecognised: {text.splitlines()[0][:60]!r}")
+                continue
+            if parsed["kind"] == "clearance":
+                cleared = set(parsed["clearedCities"])
+                self.pending_clearances.append(parsed)
+                for aid, (alert, exp) in list(self.alerts.items()):
+                    rest = [c for c in alert["cities"] if c not in cleared]
+                    if not cleared or not rest:
+                        del self.alerts[aid]
+                    elif len(rest) < len(alert["cities"]):
+                        self.alerts[aid] = (dict(alert, cities=rest), exp)
+            else:
+                self.alerts[parsed["id"]] = (parsed, now + self.active_window)
+            logger.info(
+                f"TELEGRAM_POST: {pid} {parsed['kind']}/{parsed['type']} "
+                f"cities={len(parsed['cities'])} delay={age:.1f}s"
+            )
+
+    def _batch(self, now):
+        self.alerts = {k: v for k, v in self.alerts.items() if v[1] > now}
+        batch = [a for a, _ in self.alerts.values()] + self.pending_clearances
+        self.pending_clearances = []
+        batch.sort(key=lambda a: int(a["id"][3:]))
+        return [{k: v for k, v in a.items() if k != "kind"} for a in batch]

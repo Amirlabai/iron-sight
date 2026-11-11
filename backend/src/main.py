@@ -10,6 +10,7 @@ from datetime import datetime
 from src.utils.config import (
     POLL_INTERVAL, RELAY_URL, RELAY_AUTH_KEY, TIMEZONE, VAPID_CLAIMS_EMAIL,
     LOG_LEVEL, POLL_HEARTBEAT_EVERY, WS_PORT,
+    ALERT_SOURCE, TELEGRAM_ALERT_CHANNEL, TELEGRAM_POLL_SECONDS,
 )
 from src.db.mongo_manager import MongoManager
 from src.data.data_manager import LamasDataManager
@@ -21,6 +22,7 @@ from src.core.relay_ingest import ingest_relay_batch
 from src.api.ws_manager import WebSocketManager
 from src.services.push_manager import PushManager
 from src.services.telegram_notifier import TelegramNotifier
+from src.services.telegram_source import TelegramAlertSource
 from src.utils.kfar_kama import collect_active_track_ids
 from src.utils.cluster_utils import build_merged_payloads
 from src.utils.outbound_policy import relay_upstream_label
@@ -65,7 +67,7 @@ async def main():
     await dm.load()
     log_runtime_banner(
         version=VERSION,
-        relay_enabled=bool(RELAY_URL),
+        relay_enabled=bool(RELAY_URL) or ALERT_SOURCE == "telegram",
         port=WS_PORT,
         python_version=sys.version.split()[0],
     )
@@ -76,6 +78,40 @@ async def main():
     async def broadcast_active():
         ws.active_events = store.active_events
         await _broadcast_multi_alert(ws, store, engine, push_manager, telegram_notifier)
+
+    async def handle_batch(alerts, ok, upstream_label):
+        """Ingest one upstream batch (relay or Telegram) and broadcast health."""
+        nonlocal poll_counter
+        poll_counter += 1
+        if ok:
+            changed = await ingest_relay_batch(
+                store, alerts, dm, processor, db, telegram_notifier, time.time()
+            )
+            stats = store.memory_stats()
+            if changed or poll_counter % POLL_HEARTBEAT_EVERY == 0:
+                log_relay_poll(
+                    alert_count=len(alerts),
+                    changed=changed,
+                    store_members=stats["members"],
+                    store_masters=stats["masters"],
+                    unique_cities=stats["unique_cities"],
+                )
+            if changed:
+                await broadcast_active()
+        await ws.broadcast({
+            "type": "health_status",
+            "status": "OPERATIONAL" if ok else "DEGRADED",
+            "upstream_source": upstream_label,
+            "timestamp": datetime.now(TIMEZONE).isoformat(),
+            "version": VERSION,
+        })
+
+    tg_source = None
+    if ALERT_SOURCE == "telegram":
+        tg_source = TelegramAlertSource(
+            TELEGRAM_ALERT_CHANNEL, poll_seconds=TELEGRAM_POLL_SECONDS, tz=TIMEZONE
+        )
+        logger.info(f"ALERT_SOURCE: telegram channel={TELEGRAM_ALERT_CHANNEL} poll={TELEGRAM_POLL_SECONDS}s")
 
     try:
         async with aiohttp.ClientSession(headers={"User-Agent": "IronSight/0.0.0"}) as session:
@@ -91,6 +127,12 @@ async def main():
                             f"LIFECYCLE_PURGE: active={stats['members']} "
                             f"masters={stats['masters']}{rss_suffix()}"
                         )
+
+                    if tg_source is not None:
+                        alerts = await tg_source.poll(session)
+                        await handle_batch(alerts, tg_source.healthy, "LIVE")
+                        await asyncio.sleep(POLL_INTERVAL)
+                        continue
 
                     if not RELAY_URL:
                         poll_counter += 1
@@ -113,35 +155,13 @@ async def main():
                             if resp.status == 200:
                                 data = json.loads(await resp.text())
                                 alerts = data if isinstance(data, list) else [data] if data else []
-
-                                changed = await ingest_relay_batch(
-                                    store, alerts, dm, processor, db, telegram_notifier, now
-                                )
-                                poll_counter += 1
-                                stats = store.memory_stats()
-                                if changed or poll_counter % POLL_HEARTBEAT_EVERY == 0:
-                                    log_relay_poll(
-                                        alert_count=len(alerts),
-                                        changed=changed,
-                                        store_members=stats["members"],
-                                        store_masters=stats["masters"],
-                                        unique_cities=stats["unique_cities"],
-                                    )
-                                if changed:
-                                    await broadcast_active()
                             else:
-                                poll_counter += 1
                                 logger.warning(
                                     f"RELAY_DEGRADED: status={resp.status}{rss_suffix()}"
                                 )
-
-                            await ws.broadcast({
-                                "type": "health_status",
-                                "status": "OPERATIONAL" if resp.status == 200 else "DEGRADED",
-                                "upstream_source": relay_upstream_label(RELAY_URL, alerts),
-                                "timestamp": datetime.now(TIMEZONE).isoformat(),
-                                "version": VERSION,
-                            })
+                            await handle_batch(
+                                alerts, resp.status == 200, relay_upstream_label(RELAY_URL, alerts)
+                            )
                     except asyncio.TimeoutError:
                         poll_counter += 1
                         logger.warning(f"RELAY_TIMEOUT: upstream did not respond within 5s{rss_suffix()}")

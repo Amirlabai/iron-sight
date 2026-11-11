@@ -5,6 +5,7 @@ from datetime import datetime
 
 from src.core.lifecycle import end_event
 from src.utils.config import TIMEZONE
+from src.utils.text_utils import standardize_name
 
 logger = logging.getLogger("IronSightTerminal")
 
@@ -34,7 +35,8 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
 
         if is_clearance:
             if await _handle_clearance(
-                store, dm, db, telegram_notifier, now, alert_id, instructions, active_events
+                store, dm, db, telegram_notifier, now, alert_id, instructions, active_events,
+                cleared_cities=alert_payload.get("clearedCities"),
             ):
                 changed = True
             active_events = store.active_events
@@ -118,21 +120,29 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
     return changed
 
 
-async def _handle_clearance(store, dm, db, telegram_notifier, now, alert_id, instructions, active_events):
+async def _handle_clearance(
+    store, dm, db, telegram_notifier, now, alert_id, instructions, active_events, cleared_cities=None
+):
     target_ended_cities = []
-    for area, cities_dict in dm.areas.items():
-        if area in instructions:
-            target_ended_cities.extend(cities_dict.keys())
-    for city in dm.city_map.keys():
-        if city in instructions:
-            target_ended_cities.append(city)
+    if cleared_cities:
+        # Explicit city list (Telegram source): exact, no area-wide widening.
+        target_ended_cities.extend(cleared_cities)
+    else:
+        for area, cities_dict in dm.areas.items():
+            if area in instructions:
+                target_ended_cities.extend(cities_dict.keys())
+        for city in dm.city_map.keys():
+            if city in instructions:
+                target_ended_cities.append(city)
 
     ended_ids = []
     if target_ended_cities:
-        target_set = set(target_ended_cities)
+        # Compare standardized names on both sides: city_map keys are
+        # standardized, all_cities names are display names with spaces.
+        target_set = {standardize_name(c) for c in target_ended_cities}
         for eid, ev in active_events.items():
             if ev["end_time"] is None:
-                ev_cities = {c["name"] for c in ev["data"].get("all_cities", [])}
+                ev_cities = {standardize_name(c["name"]) for c in ev["data"].get("all_cities", [])}
                 if ev_cities and ev_cities.issubset(target_set):
                     ended_ids.append(eid)
 

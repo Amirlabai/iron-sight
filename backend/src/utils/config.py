@@ -53,6 +53,13 @@ ALLOWED_ORIGINS = [
 RELAY_URL = os.getenv("RELAY_URL")
 RELAY_AUTH_KEY = os.getenv("RELAY_AUTH_KEY")
 
+# --- Alert source ---
+# "relay": poll RELAY_URL (Israeli-IP relay). "telegram": read Pikud HaOref's
+# public Telegram channel directly (no relay, no Israeli IP).
+ALERT_SOURCE = os.getenv("ALERT_SOURCE", "relay").strip().lower()
+TELEGRAM_ALERT_CHANNEL = os.getenv("TELEGRAM_ALERT_CHANNEL", "PikudHaOref_all")
+TELEGRAM_POLL_SECONDS = float(os.getenv("TELEGRAM_POLL_SECONDS", "5"))
+
 # --- Web Push (VAPID) ---
 VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY")
 VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY")

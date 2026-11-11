@@ -42,7 +42,7 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 | Origin Replay | `origin-replay/` (deprecated standalone) | Merged into history-fixer **Pipeline Replay** tab |
 | Database | MongoDB Atlas (M0) | Threat archives + `event_logs` lifecycle |
 | Deploy | Render (API) / Vercel (UI) / Kamatera (relay) | Prod WS: `wss://iron-sight-hjwf.onrender.com/ws`; REST via Vercel `/api` rewrite |
-| Relay | Node.js scout (`63.250.61.251`) | GET `/alerts` + `x-relay-auth`; sole uplink |
+| Relay | Node.js scout (`63.250.61.251`) | GET `/alerts` + `x-relay-auth`; sole uplink. HFC API 403s this IP since 2026-11-11. Replacement: `ALERT_SOURCE=telegram` reads `t.me/s/PikudHaOref_all` inside the backend (`services/telegram_source.py`); keep the VPS until verified on Render |
 
 ### Backend modules
 
