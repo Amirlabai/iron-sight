@@ -1,12 +1,21 @@
 # Iron Sight — Status
 
-**Updated:** 2026-11-11
+**Updated:** 2027-01-02
 
 ## Current state
 
 Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`). Relay ingest operational. Alpha development.
 
 ## Recently completed
+
+### CARTO watermark on maps: moved to Esri tiles (2027-01-02)
+
+- Cause: CARTO basemaps now require an API key and return an "API KEY REQUIRED" tile with HTTP 200, so the tile check did not catch it.
+- Telegram alert picture (`map_screenshot.py`): Esri dark base + place names + credit line. No key or environment variable. Zoom is limited to 16, because Esri serves a placeholder tile above it.
+- `telegram_notifier.py`: if the map is not complete, the ACTIVE alert is sent as text (before, it was not sent). If only the place names fail, the picture has no names.
+- history-fixer, origin-replay and simulator maps use the same Esri layers.
+- [ ] Deploy to Render, then confirm the picture on the first real Kfar Kama alert (Esri access from the Render IP is not tested).
+- [ ] Dashboard `MapViewer.jsx` uses Esri tiles without `maxNativeZoom={16}`; manual zoom above 16 gets the Esri placeholder tile.
 
 ### Relay outage diagnosis + Telegram relay prototype (2026-11-11)
 

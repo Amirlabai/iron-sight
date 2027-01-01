@@ -530,7 +530,16 @@ function App() {
         ) : (
         <section className="map-view">
           <MapContainer center={ISRAEL_CENTER} zoom={DEFAULT_ZOOM} style={{ height: '100%', width: '100%' }}>
-            <TileLayer url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png" />
+            {/* Esri has no dark tiles above zoom 16; Leaflet scales them up. */}
+            <TileLayer
+              attribution="Tiles &copy; Esri"
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+              maxNativeZoom={16}
+            />
+            <TileLayer
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+              maxNativeZoom={16}
+            />
             <MapCenterer center={selectedEvent?.center} />
             
             {selectedEvent && (

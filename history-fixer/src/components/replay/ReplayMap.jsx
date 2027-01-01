@@ -71,9 +71,15 @@ export default function ReplayMap({ step }) {
   return (
     <div className="replay-map">
       <MapContainer center={ISRAEL_CENTER} zoom={DEFAULT_ZOOM} className="leaflet-root">
+        {/* Esri has no dark tiles above zoom 16; Leaflet scales them up. */}
         <TileLayer
-          attribution='&copy; <a href="https://carto.com/">CARTO</a>'
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+          attribution="Tiles &copy; Esri"
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+          maxNativeZoom={16}
+        />
+        <TileLayer
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+          maxNativeZoom={16}
         />
         <BaseTerritories />
         <MapFitter visuals={visuals} />

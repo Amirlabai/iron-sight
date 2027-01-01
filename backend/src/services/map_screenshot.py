@@ -1,4 +1,4 @@
-"""Static map PNG at a lat/lng + zoom (Carto dark tiles, no browser)."""
+"""Static map PNG at a lat/lng + zoom (Esri dark tiles, no browser)."""
 
 import asyncio
 import logging
@@ -7,14 +7,25 @@ from dataclasses import dataclass
 from io import BytesIO
 
 import aiohttp
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger("IronSightBackend")
 
 TILE_SIZE = 256
-CARTO_DARK = "https://a.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png"
+_ESRI_CANVAS = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas"
+# Esri tile order is z/y/x.
+BASE_TILES = _ESRI_CANVAS + "/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+LABEL_TILES = _ESRI_CANVAS + "/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+# Above this zoom Esri serves a "Map data not yet available" tile with HTTP 200.
+MAX_TILE_ZOOM = 16
+BASE_TIMEOUT_S = 15
+# Labels are optional: a slow label layer must not hold up an alert.
+LABEL_TIMEOUT_S = 5
+MAP_CREDIT = "Esri, HERE, Garmin, © OpenStreetMap contributors"
 DEFAULT_ZOOM = 12
 DEFAULT_SIZE = 640
+
+
 @dataclass(frozen=True)
 class MapCaptureResult:
     png: bytes | None
@@ -39,16 +50,25 @@ def _lat_lng_to_world_px(lat: float, lng: float, zoom: int) -> tuple[float, floa
     return x, y
 
 
-async def _fetch_tile(session: aiohttp.ClientSession, zoom: int, x: int, y: int):
-    url = CARTO_DARK.format(z=zoom, x=x, y=y)
+async def _fetch_tile(
+    session: aiohttp.ClientSession,
+    zoom: int,
+    x: int,
+    y: int,
+    *,
+    template: str = BASE_TILES,
+    mode: str = "RGB",
+    timeout_s: float = BASE_TIMEOUT_S,
+):
+    url = template.format(z=zoom, x=x, y=y)
     try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout_s)) as resp:
             if resp.status != 200:
                 logger.warning("MAP_TILE_FETCH_FAIL: HTTP %s for %s/%s/%s", resp.status, zoom, x, y)
                 return None
             data = await resp.read()
             with Image.open(BytesIO(data)) as im:
-                return im.convert("RGB").copy()
+                return im.convert(mode).copy()
     except Exception as exc:
         logger.warning("MAP_TILE_FETCH_FAIL: %s %s/%s/%s — %s", zoom, x, y, exc)
         return None
@@ -63,7 +83,11 @@ async def capture_map_png(
     marker_color: str = "#ff3b30",
     session: aiohttp.ClientSession | None = None,
 ) -> MapCaptureResult:
-    """Compose a square PNG centered on lat/lng. Fails closed if any tile is missing."""
+    """Compose a square PNG centered on lat/lng. Fails closed if any base tile is missing.
+
+    Place names are optional: if any label tile is missing, the map has no names.
+    """
+    zoom = min(zoom, MAX_TILE_ZOOM)
     center_x, center_y = _lat_lng_to_world_px(lat, lng, zoom)
     half = size_px / 2
     top_left_x = center_x - half
@@ -94,8 +118,15 @@ async def capture_map_png(
         session = aiohttp.ClientSession(headers={"User-Agent": "IronSight/1.0"})
 
     try:
-        tiles = await asyncio.gather(
-            *[_fetch_tile(session, zoom, tx, ty) for tx, ty in coords],
+        tiles, labels = await asyncio.gather(
+            asyncio.gather(*[_fetch_tile(session, zoom, tx, ty) for tx, ty in coords]),
+            asyncio.gather(*[
+                _fetch_tile(
+                    session, zoom, tx, ty,
+                    template=LABEL_TILES, mode="RGBA", timeout_s=LABEL_TIMEOUT_S,
+                )
+                for tx, ty in coords
+            ]),
         )
     finally:
         if own_session:
@@ -106,9 +137,7 @@ async def capture_map_png(
         if tile is None:
             continue
         tiles_ok += 1
-        paste_x = int(tx * TILE_SIZE - top_left_x)
-        paste_y = int(ty * TILE_SIZE - top_left_y)
-        canvas.paste(tile, (paste_x, paste_y))
+        canvas.paste(tile, _tile_offset(tx, ty, top_left_x, top_left_y))
 
     if tiles_ok < tiles_total or tiles_total == 0:
         logger.warning(
@@ -147,6 +176,15 @@ async def capture_map_png(
         width=2,
     )
 
+    # Names go above the marker so that the alert town stays readable.
+    if all(label is not None for label in labels):
+        for (tx, ty), label in zip(coords, labels):
+            canvas.paste(label, _tile_offset(tx, ty, top_left_x, top_left_y), label)
+    else:
+        logger.warning("MAP_LABELS_SKIPPED: incomplete label tiles for zoom %s", zoom)
+
+    _draw_credit(canvas)
+
     out = BytesIO()
     canvas.save(out, format="PNG", optimize=True)
     return MapCaptureResult(
@@ -154,6 +192,19 @@ async def capture_map_png(
         tiles_ok=tiles_ok,
         tiles_total=tiles_total,
     )
+
+
+def _tile_offset(tx: int, ty: int, left: float, top: float) -> tuple[int, int]:
+    return int(tx * TILE_SIZE - left), int(ty * TILE_SIZE - top)
+
+
+def _draw_credit(canvas: Image.Image) -> None:
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    font = ImageFont.load_default(size=11)
+    pos = (canvas.width - 6, canvas.height - 5)
+    left, top, right, bottom = draw.textbbox(pos, MAP_CREDIT, font=font, anchor="rb")
+    draw.rectangle([left - 4, top - 3, canvas.width, canvas.height], fill=(0, 0, 0, 140))
+    draw.text(pos, MAP_CREDIT, font=font, anchor="rb", fill=(200, 200, 200, 255))
 
 
 def _hex_to_rgba(hex_color: str, alpha: int) -> tuple[int, int, int, int]:

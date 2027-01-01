@@ -133,8 +133,8 @@ class TelegramNotifier:
             try:
                 if self._is_stale_active_event(event):
                     continue
-                photo_sent = await self._send_kfar_kama_alert(event, started=True)
-                if photo_sent:
+                sent = await self._send_kfar_kama_alert(event, started=True)
+                if sent:
                     if self._is_stale_active_event(event):
                         continue
                     self._last_notify_key[alert_id] = key
@@ -205,22 +205,31 @@ class TelegramNotifier:
 
         color = _CATEGORY_COLORS.get(category, "#ff3b30")
         zoom = TELEGRAM_MAP_ZOOM or DEFAULT_ZOOM
-        tile_session = await self._get_tile_session()
-        capture = await capture_map_png(
-            KFAR_KAMA_ALERT_LAT,
-            KFAR_KAMA_ALERT_LNG,
-            zoom=zoom,
-            marker_color=color,
-            session=tile_session,
-        )
-        if not capture.complete:
-            logger.warning(
-                "TELEGRAM_MAP_CAPTURE_FAIL: %s/%s tiles — skipping ACTIVE notify",
-                capture.tiles_ok,
-                capture.tiles_total,
+        png = None
+        try:
+            capture = await capture_map_png(
+                KFAR_KAMA_ALERT_LAT,
+                KFAR_KAMA_ALERT_LNG,
+                zoom=zoom,
+                marker_color=color,
+                session=await self._get_tile_session(),
             )
-            return False
-        await self._send_photo(capture.png, caption, zoom=zoom)
+            if capture.complete:
+                png = capture.png
+            else:
+                logger.warning(
+                    "TELEGRAM_MAP_CAPTURE_FAIL: %s/%s tiles — sending text only",
+                    capture.tiles_ok,
+                    capture.tiles_total,
+                )
+        except Exception as exc:
+            logger.warning("TELEGRAM_MAP_CAPTURE_FAIL: %s — sending text only", exc)
+
+        if png is None:
+            # True marks the alert as started: no repeat text, and ENDED still goes out.
+            await self._send_message(caption)
+            return True
+        await self._send_photo(png, caption, zoom=zoom)
         return True
 
     @staticmethod

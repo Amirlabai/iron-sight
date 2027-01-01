@@ -1,5 +1,6 @@
 import pytest
 
+from src.services.map_screenshot import MapCaptureResult
 from src.services.telegram_notifier import TelegramNotifier
 from src.utils.kfar_kama import (
     collect_active_track_ids,
@@ -155,22 +156,41 @@ async def test_termination_matches_merged_sibling_id():
 
 
 @pytest.mark.asyncio
-async def test_map_capture_fail_does_not_mark_started():
+@pytest.mark.parametrize("raises", [False, True])
+async def test_map_failure_sends_text_once_and_still_ends(monkeypatch, raises):
+    async def no_map(*_a, **_k):
+        if raises:
+            raise RuntimeError("tile provider down")
+        return MapCaptureResult(png=None, tiles_ok=3, tiles_total=12)
+
+    monkeypatch.setattr("src.services.telegram_notifier.capture_map_png", no_map)
     notifier = TelegramNotifier()
     notifier._enabled = True
+    texts = []
+    photos = []
 
-    async def fail_capture(*_a, **_k):
-        return False
+    async def send_message(text):
+        texts.append(text)
 
-    notifier._send_kfar_kama_alert = fail_capture
+    async def send_photo(*a, **_k):
+        photos.append(a)
+
+    notifier._send_message = send_message
+    notifier._send_photo = send_photo
     event = {
         "id": "cap-fail",
         "category": "missiles",
         "all_cities": [{"name": "כפר כמא"}],
     }
     await notifier.notify_events_if_kfar_kama([event])
-    assert "cap-fail" not in notifier._started_alert_ids
-    assert "cap-fail" not in notifier._last_notify_key
+    await notifier.notify_events_if_kfar_kama([event])
+    assert len(texts) == 1 and "ACTIVE" in texts[0]
+    assert "cap-fail" in notifier._started_alert_ids
+
+    await notifier.notify_kfar_kama_terminated(event, "cap-fail")
+    assert len(texts) == 2 and "ENDED" in texts[1]
+    assert photos == []
+    await notifier.close()
 
 
 @pytest.mark.asyncio
