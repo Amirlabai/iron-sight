@@ -50,6 +50,11 @@ The **Iron Sight Backend** is a high-availability intelligence engine responsibl
    python main.py
    ```
 4. **Local simulator** (optional): see [simulator/README.md](simulator/README.md). Set `IRON_SIGHT_DEV=1`, `RELAY_URL=http://127.0.0.1:8081/relay`, and use dev Mongo/VAPID only.
+5. **Replay real alerts** (read-only, Israel time): prints the events, town counts and origins, and saves the posts in `replays/`.
+   ```bash
+   python scripts/replay_posts.py --from "2027-01-02 15:30" --to "2027-01-02 15:50"
+   ```
+   Posts come from MongoDB (`telegram_posts`). For a time before the backend saved posts, add `--source channel`.
 
 ---
 **Mission Status**: **STABLE** | **ALPHA v0.6.0**

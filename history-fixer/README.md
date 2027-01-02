@@ -17,7 +17,7 @@ On **COMMIT & VERIFY**, the API persists:
 1. **Audit** tab: filter queue, select event, ML suggest, drag pin, **COMMIT & VERIFY**, export training JSON.
 2. **Pipeline Replay** tab: step through origin determination for the selected missile event (or use **Replay pipeline** from the audit panel).
 
-Requires `VITE_MISSION_KEY` matching backend `MISSION_KEY` (copy from `history-fixer/.env.example`).
+Requires `VITE_MISSION_KEY` matching backend `MISSION_KEY`, set in `history-fixer/.env` (see `.env.example`). Without it the tool is read-only: protected actions fail with "Unauthorized". Never write the key in the code.
 
 ## Run locally (recommended)
 

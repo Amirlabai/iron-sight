@@ -8,6 +8,22 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 ## Recently completed
 
+### Operator access check (2027-01-02)
+
+- `mission_auth.py`: one check for all 8 protected routes. Requests are refused if `MISSION_KEY` is not set.
+- History Fixer, Origin Replay and `alert_relay.js` have no default keys. The tools are read-only without a key; the relay does not start without one.
+- Tests: `test_mission_auth.py`, `test_no_leaked_secrets.py` (fails if a local `.env` secret is in a tracked file).
+
+### Second wave keeps the origin of the early warning, and posts are saved (2027-01-02)
+
+- Cause: the first wave ended the early warning, so a second wave more than 5 minutes later could not be Iran or Yemen. At 15:43, 276 towns showed as a Gaza salvo.
+- `event_store.py`, `relay_ingest.py`: a warning counts for its towns for 20 minutes (`WARNING_MEMORY_S`), also after a restart. An all-clear removes the towns. In 1,973 channel posts, 96% of the missile posts on warned towns came within 20 minutes.
+- `telegram_source.py`, `post_archive.py`, `mongo_manager.py`: original posts are saved in `telegram_posts` in the background and deleted after 1 year.
+- `scripts/replay_posts.py`: replays a time range from MongoDB, the public channel or a file.
+- Tests: `test_warning_memory.py`, `test_post_archive.py`.
+- [ ] After the deploy: confirm `POST_ARCHIVE: N posts saved` in the Render log and run the replay script with MongoDB as the source.
+- [ ] A lone alert with few towns near a large barrage can still get a wrong Gaza origin.
+
 ### Alert in words on the phone (2027-01-02)
 
 - Cause: on a phone the sheet is fully hidden, so a live alert was only red shapes on the map. On a first visit the setup wizard covered the map during the alert.
@@ -41,6 +57,9 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - `telegram_source.py`: at start, the posts of the last 20 minutes are reloaded (`restore_window`), without notifications. Alerts that are already in history are skipped.
 - Regression test: `tests/test_all_clear_regression.py` replays the real posts of 2027-01-02, 01:58 to 02:47.
 - [ ] Alerts posted while the backend restarts appear on the map but send no notification.
+- [ ] The red outline is one convex shape around all active towns, so it can cover cleared towns between them (Jerusalem at 02:43). Draw a tighter outline.
+- [ ] 11 towns in `lamas_data.json` have the same position (31.5, 35.1), probably a placeholder. They pull the outline south. Find the real positions.
+- [ ] Confirm that production runs the version after commit `b777e0b`, and check the next real all-clear on the map.
 
 ### Missile event clustering: one barrage is one event (2027-01-02)
 
