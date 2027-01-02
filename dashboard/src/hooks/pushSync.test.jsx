@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** The real hook, panel, wizard and pushClient against a fake push server on a bad network. */
-import React, { act } from 'react';
+import React, { act, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -44,7 +44,7 @@ let server;
 
 function Harness({ view }) {
   const hook = useAlertPreferences();
-  api = hook;
+  useLayoutEffect(() => { api = hook; });
   if (view === 'wizard') return <AlertPreferencesWizard {...hook} onSkip={hook.skipOnboarding} />;
   if (view === 'panel') return <AlertPreferencesPanel {...hook} onClose={hook.closePreferencesPanel} />;
   return null;
