@@ -22,12 +22,15 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 - Cause: all subscribers shared one VAPID claims dict, so only the first push host got a valid token. Messages had no TTL and no timeout, were sent one at a time inside the polling loop, and one unexpected error stopped all later sends.
 - `push_manager.py`: new claims for each send, TTL 120 s, 10 s timeout, `Urgency: high`, and 10 sends at once in their own threads. An error stays with its subscriber. Only 404/410 removes a subscription.
-- `main.py`: push runs in the background, so polling and Telegram do not wait for it. At a clean shutdown it gets 12 seconds to finish.
-- Two fan-outs can overlap. A lock for each subscriber prevents a double notification; if the first send fails, the second one sends.
-- Log: one `PUSH_FANOUT` line per fan-out (sent, failed, removed, duration). Endpoints are not logged.
+- `main.py`: push runs in the background, so polling and Telegram do not wait for it. On Ctrl+C it gets 12 seconds to finish. A platform stop (SIGTERM) ends the process at once and skips this, as before.
+- The newest state wins: a broadcast replaces the messages to send, it does not queue a copy. Each phone has one send at a time, and its next message is chosen when a slot is free. An ended event is not sent. New events go before updates of a known event.
+- One push host gets at most 8 of the 10 slots, and 2 while it does not answer.
+- If the database does not return the subscribers in 5 seconds, the last good list is used.
+- Log: one `PUSH_FANOUT` line per burst of sends (sent, failed, removed, duration). Endpoints are not logged.
 - Test: `tests/test_push_delivery.py`.
 - [ ] After deploy, confirm a real push on two phone brands (different push hosts).
-- [ ] A failed send is tried again only at the next alert change, not by a timer.
+- [ ] A failed send (timeout, 429, 5xx) is tried again only when the alert next changes, not by a timer.
+- [ ] A deploy during an alert can cut off pushes that are being sent (no SIGTERM handler).
 
 ### Missile event clustering: one barrage is one event (2027-01-02)
 
