@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 
 const workflowsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.github/workflows');
-const EVENT_TEXT = /\$\{\{[^}]*github\.event\b/;
+// Values a contributor can choose: commit messages, titles, branch names.
+const UNTRUSTED_TEXT = /\$\{\{[^}]*\bgithub\.(event|head_ref|ref_name|ref)\b/;
 
-/** Lines inside `run:` steps (one-line or block) that paste github.event text into the shell. */
+/** Lines inside `run:` steps (one-line or block) that paste contributor-controlled text into the shell. */
 function unsafeRunLines(yaml) {
   const unsafe = [];
   let runIndent = -1;
@@ -16,7 +17,7 @@ function unsafeRunLines(yaml) {
     const run = line.match(/^(\s*(?:-\s+)?)run:/);
     if (run) runIndent = run[1].length;
     else if (indent <= runIndent) runIndent = -1;
-    if (runIndent >= 0 && EVENT_TEXT.test(line)) unsafe.push(`${i + 1}: ${line.trim()}`);
+    if (runIndent >= 0 && UNTRUSTED_TEXT.test(line)) unsafe.push(`${i + 1}: ${line.trim()}`);
   });
   return unsafe;
 }
@@ -25,6 +26,14 @@ describe('unsafeRunLines', () => {
   it('should find event text in one-line and block run steps', () => {
     expect(unsafeRunLines('  - run: echo ${{ github.event.issue.title }}\n')).toHaveLength(1);
     expect(unsafeRunLines('  - name: x\n    run: |\n      echo hi\n\n      echo "${{ github.event.issue.title }}"\n')).toHaveLength(1);
+  });
+
+  it.each(['github.head_ref', 'github.ref_name', 'github.ref'])('should find %s in a run step', (value) => {
+    expect(unsafeRunLines(`  - run: git checkout "\${{ ${value} }}"\n`)).toHaveLength(1);
+  });
+
+  it('should allow values a contributor cannot choose', () => {
+    expect(unsafeRunLines('  - run: echo ${{ github.event_name }} ${{ github.sha }}\n')).toEqual([]);
   });
 
   it('should allow event text in env and if', () => {
@@ -40,7 +49,7 @@ describe('.github/workflows', () => {
     expect(files.length).toBeGreaterThan(0);
   });
 
-  it.each(files)('should not paste github.event text into a shell line in %s', (file) => {
+  it.each(files)('should not paste contributor-controlled text into a shell line in %s', (file) => {
     expect(unsafeRunLines(fs.readFileSync(path.join(workflowsDir, file), 'utf8'))).toEqual([]);
   });
 });
