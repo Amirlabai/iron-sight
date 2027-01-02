@@ -113,6 +113,23 @@ function useScopedNotifications(liveEvents, alertPrefs) {
   }, [liveEvents, alertPrefs]);
 }
 
+const asList = (value) => (Array.isArray(value) ? value : []);
+
+/** An error here would stop the whole app, so an unreadable history row costs only this view. */
+function buildTimeFrameEvents(history, isMerged, liveEvents) {
+  try {
+    if (isMerged) return hydrateEventsForMap(mergeTimeFrameEvents(history));
+  } catch (err) {
+    console.warn('Merging history failed, showing it unmerged:', err);
+  }
+  try {
+    return hydrateEventsForMap(history);
+  } catch (err) {
+    console.warn('History cannot be drawn, showing live events:', err);
+    return liveEvents;
+  }
+}
+
 export function TacticalProvider({ children }) {
   const [liveEvents, setLiveEvents] = useState([]);
   const [history, setHistory] = useState([]);
@@ -740,10 +757,7 @@ export function TacticalProvider({ children }) {
     if (viewMode === 'sandbox') return sandboxEvent ? [sandboxEvent] : [];
     if (viewMode === 'archive') return archiveEvent ? [archiveEvent] : [];
     if (viewMode === 'timeframe') {
-      const base = mergeTimeFrameClusters
-        ? mergeTimeFrameEvents(filteredHistory)
-        : filteredHistory;
-      return hydrateEventsForMap(base);
+      return buildTimeFrameEvents(filteredHistory, mergeTimeFrameClusters, liveEvents);
     }
     return liveEvents;
   }, [viewMode, liveEvents, filteredHistory, archiveEvent, sandboxEvent, mergeTimeFrameClusters]);
@@ -755,9 +769,10 @@ export function TacticalProvider({ children }) {
       ? filteredHistory
       : renderableEvents;
 
-  const hasSimulation = (viewMode === 'live' ? liveEvents : renderableEvents).some(e => e.is_simulation);
-  const totalClusters = sidebarEvents.reduce((acc, ev) => acc + (ev.clusters?.length || 0), 0);
-  const totalTargets = sidebarEvents.reduce((acc, ev) => acc + (ev.clusters?.reduce((a, c) => a + (c.cities?.length || 0), 0) || 0), 0);
+  const hasSimulation = (viewMode === 'live' ? liveEvents : renderableEvents).some(e => e?.is_simulation);
+  const sidebarClusters = sidebarEvents.flatMap(ev => asList(ev?.clusters).filter(Boolean));
+  const totalClusters = sidebarClusters.length;
+  const totalTargets = sidebarClusters.reduce((acc, c) => acc + asList(c.cities).length, 0);
   const tacticalColor = viewMode === 'sandbox' ? TACTICAL_BLUE : TACTICAL_RED;
   const highlightColor = viewMode === 'sandbox' ? HIGHLIGHT_BLUE : HIGHLIGHT_RED;
 

@@ -1,5 +1,5 @@
 /** An alert arrives while the page is in the background, as on Chrome for Android. */
-import React, { act } from 'react';
+import React, { act, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTactical } from './TacticalContext';
@@ -24,8 +24,11 @@ const alertEvent = (id) => ({
   clusters: [],
 });
 
+let tactical;
 function AlertList() {
-  return useTactical().liveEvents.map((e) => <p key={e.id}>{e.id}</p>);
+  const value = useTactical();
+  useLayoutEffect(() => { tactical = value; });
+  return value.liveEvents.map((e) => <p key={e.id}>{e.id}</p>);
 }
 
 let now = Date.UTC(2027, 0, 2, 12, 0, 0);
@@ -155,5 +158,49 @@ describe('alert while the page is hidden', () => {
     expect(document.body.textContent).toBe(`odd-${scope}`);
     expect(played).toBe(1);
     expect(show).toHaveBeenCalledOnce();
+  });
+});
+
+describe('malformed events do not stop the app', () => {
+  it.each([
+    ['a null cluster', { clusters: [null] }],
+    ['clusters that are not a list', { clusters: 7 }],
+    ['towns that are not a list', { clusters: [{ cities: 7 }] }],
+  ])('%s', async (name, fields) => {
+    await receiveEvents({ ...alertEvent(name), ...fields });
+    expect(document.body.textContent).toBe(name);
+    expect(played).toBe(1);
+  });
+
+  it('a null event next to a good one', async () => {
+    await receiveEvents(null, alertEvent('beside-null'), null);
+    expect(document.body.textContent).toBe('beside-null');
+    expect(played).toBe(1);
+  });
+
+  it('counts only what is readable', async () => {
+    await receiveEvents({ ...alertEvent('count-1'), clusters: [null, { cities: ['A', 'B'] }, { cities: 7 }] });
+    expect([tactical.totalClusters, tactical.totalTargets]).toEqual([2, 2]);
+  });
+
+  const point = (n) => ({ cities: [{ name: `T${n}`, coords: [31 + n, 34] }], centroid: [31 + n, 34] });
+  it.each([
+    ['merged, a null point in an outline: shown unmerged', true, [{ ...point(1), hull: [null, [1, 2], [3, 4]] }], ['h1']],
+    ['unmerged, a null cluster: live events', false, [null], ['live-history-0']],
+    ['merged, a null cluster: live events', true, [null], ['live-history-1']],
+  ])('timeframe view, %s', async (_, isMerged, clusters, expected) => {
+    const liveId = `live-history-${Number(isMerged)}`;
+    await receiveEvents(alertEvent(liveId));
+    await act(async () => {
+      socket.onmessage({ data: JSON.stringify({
+        type: 'history_sync', data: [{ ...alertEvent('h1'), clusters }], has_more: false,
+      }) });
+    });
+    await act(async () => {
+      tactical.setMergeTimeFrameClusters(isMerged);
+      tactical.setViewMode('timeframe');
+    });
+    expect(tactical.renderableEvents.map((e) => e.id)).toEqual(expected);
+    expect(document.body.textContent).toBe(liveId);
   });
 });
