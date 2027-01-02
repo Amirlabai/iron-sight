@@ -42,7 +42,7 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 - **Several alerts:** every type is named, most dangerous first, and long text wraps; do not shorten it. Towns are counted once over all alerts. Only the newest event time is shown.
 - **Time:** the event `time`, in Israel time, as on the card in the sheet. **Do not** write "started", "first" or "latest": the server sets this time to the newest alert when alerts merge, and keeps the old time when the same alert comes back with more towns.
 - **Minutes:** only a helper. They are left out when the phone clock must be wrong (event more than 1 minute in the future or more than 3 hours old).
-- **Simulation:** an event with `is_simulation: true` gets `(SIMULATION EXERCISE)` after its name. Real alerts come first and never get the mark.
+- **Simulation:** the line does not use `is_simulation`. The backend can set it on a real alert when a simulated one merges with it, and a real alert must never read like an exercise.
 - **No live data:** the line stays and adds `NOT LIVE: LAST KNOWN STATE`.
 - **Tap:** opens the sheet on the LIVE tab. In archive/timeframe it first returns to live, so map, counters and list show the same alert.
 - **Nothing covers it:** its measured height is `--live-alert-line-h`; the arrow button, high contrast, CENTER, map controls, RETURN TO LIVE and the sheet content move up by it. New fixed items at the bottom must use it too.

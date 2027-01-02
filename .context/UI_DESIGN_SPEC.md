@@ -62,7 +62,7 @@ Full contract: [MOBILE_SHELL_SPEC.md](./MOBILE_SHELL_SPEC.md). Summary:
 | **Collapsed** | Nothing of the sheet. The arrow button (bottom left) opens it. During an alert the live alert line is at the bottom edge and opens it too. |
 | **Expanded** | Tabs (LIVE / HISTORY) + panel content. |
 
-*   **Live alert line** (`LiveAlertLine.jsx`): solid panel background, 3px top border and shield icon in the alert colour (`CATEGORY_COLORS`) of the most dangerous type, title 16px bold and details 15px in `--text-main`. In the light theme an early warning uses `--text-sub`, because its own colour is white. A simulated alert has `(SIMULATION EXERCISE)` after its name. The cookie notice and the setup wizard wait until the alert is over. Without live data: dashed border and an orange `NOT LIVE: LAST KNOWN STATE` (same orange as the no live data strip).
+*   **Live alert line** (`LiveAlertLine.jsx`): solid panel background, 3px top border and shield icon in the alert colour (`CATEGORY_COLORS`) of the most dangerous type, title 16px bold and details 15px in `--text-main`. In the light theme an early warning uses `--text-sub`, because its own colour is white. The line does not use the simulation flag, because the backend can set it on a real alert when a simulated one merges with it. The cookie notice and the setup wizard wait until the alert is over. Without live data: dashed border and an orange `NOT LIVE: LAST KNOWN STATE` (same orange as the no live data strip).
 *   **Collapse offset:** measured sidebar height, not viewport × ratio.
 *   **Drag:** `useMotionValue(y)` — never `animate={{ y }}` on the draggable aside.
 *   **Tab tap:** switches panel only; does not force-expand the sheet.

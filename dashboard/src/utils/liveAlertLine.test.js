@@ -73,24 +73,17 @@ describe('describeLiveAlerts', () => {
     expect(at(8 * 24 * 60 * MIN)).toBe('2 towns | 13:57');
   });
 
-  it('marks a simulated alert, and only that', () => {
-    const drill = { ...salvo, title: 'Iran Salvo', is_simulation: true, time: '2027-01-02T13:59:00' };
-    expect(describeLiveAlerts([drill], NOW).title).toBe('IRAN SALVO (SIMULATION EXERCISE)');
-    [undefined, false, null, 0, 'false'].forEach((flag) => {
-      expect(describeLiveAlerts([{ ...salvo, is_simulation: flag }], NOW).title).toBe('GAZA SALVO');
+  it('shows an event with the simulation flag exactly like one without it', () => {
+    // The backend can set the flag on a real alert, so name, order, colour and time must not change.
+    const newestSalvo = { ...salvo, time: '2027-01-02T13:59:00' };
+    const flagged = { ...newestSalvo, is_simulation: true };
+    expect(describeLiveAlerts([flagged], NOW)).toEqual(describeLiveAlerts([newestSalvo], NOW));
+    expect(describeLiveAlerts([drone, flagged], NOW)).toEqual(describeLiveAlerts([drone, newestSalvo], NOW));
+    expect(describeLiveAlerts([drone, flagged], NOW)).toEqual({
+      title: 'GAZA SALVO + HOSTILE AIRCRAFT INTRUSION',
+      category: 'missiles',
+      detail: '2 alerts | 4 towns | 13:59 (1 min ago)',
     });
-  });
-
-  it('puts a real alert first and unmarked next to a simulated one', () => {
-    const drill = { ...salvo, is_simulation: true, time: '2027-01-02T13:59:00' };
-    // The simulated one is the more dangerous type and the newer one.
-    expect(describeLiveAlerts([drill, drone], NOW)).toEqual({
-      title: 'HOSTILE AIRCRAFT INTRUSION + GAZA SALVO (SIMULATION EXERCISE)',
-      category: 'hostileAircraftIntrusion',
-      detail: '2 alerts | 4 towns | 13:48 (12 min ago)',
-    });
-    // Same name, real and simulated: both are named.
-    expect(describeLiveAlerts([drill, salvo], NOW).title).toBe('GAZA SALVO + GAZA SALVO (SIMULATION EXERCISE)');
   });
 
   it('never throws and never goes blank on odd events', () => {

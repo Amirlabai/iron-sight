@@ -177,17 +177,6 @@ describe('live alert line', () => {
   });
 });
 
-describe('simulation', () => {
-  it('is marked on the line, a real alert next to it is not', async () => {
-    await openPage();
-    await connect(list({ ...ALERT, is_simulation: true }), HISTORY, health());
-    expect(line().querySelector('.live-alert-line__title').textContent).toBe('GAZA SALVO (SIMULATION EXERCISE)');
-    await receive(list({ ...ALERT, is_simulation: true }, DRONE));
-    expect(line().querySelector('.live-alert-line__title').textContent)
-      .toBe('HOSTILE AIRCRAFT INTRUSION + GAZA SALVO (SIMULATION EXERCISE)');
-  });
-});
-
 describe('windows that cover the map', () => {
   it('the wizard is not opened during an alert and opens after it', async () => {
     await openPage({ firstVisit: true });

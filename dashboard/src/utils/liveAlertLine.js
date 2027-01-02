@@ -18,22 +18,19 @@ const MAX_AGE_MS = 3 * 60 * MINUTE_MS;
 const MAX_AHEAD_MS = MINUTE_MS;
 
 const DEFAULT_NAME = 'ALERT';
-/** Same words as the simulation note on the map (MapViewer.jsx). */
-const SIMULATION_MARK = ' (SIMULATION EXERCISE)';
 
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
 const asList = (value) => (Array.isArray(value) ? value : []);
 
-/** Only an explicit `true` counts: a real alert must never get the simulation mark. */
-const isSimulation = (event) => event?.is_simulation === true;
-
 const rankOf = (event) => CATEGORY_RANK[event?.category] ?? UNKNOWN_RANK;
 
-/** Same name as on the alert card in the sheet. */
-function nameOf(event) {
-  const name = [event?.title, event?.category].find(isText)?.toUpperCase() ?? DEFAULT_NAME;
-  return isSimulation(event) ? name + SIMULATION_MARK : name;
-}
+/**
+ * Same name as on the alert card in the sheet. `is_simulation` is not used on purpose:
+ * the backend can set it on a real alert when a simulated one merges with it.
+ */
+const nameOf = (event) => (
+  [event?.title, event?.category].find(isText)?.toUpperCase() ?? DEFAULT_NAME
+);
 
 function israelOffsetMs(utcMs) {
   const wall = new Date(utcMs).toLocaleString('sv-SE', { timeZone: 'Asia/Jerusalem' });
@@ -102,18 +99,14 @@ export function describeLiveAlerts(events, now) {
   if (!events?.length) return null;
   const countLabel = events.length > 1 ? `${events.length} alerts` : null;
   try {
-    // Real alerts before simulated ones, then the most dangerous type.
-    const ranked = [...events].sort((a, b) => (
-      isSimulation(a) - isSimulation(b) || rankOf(a) - rankOf(b)
-    ));
-    const real = ranked.filter((event) => !isSimulation(event));
+    const ranked = [...events].sort((a, b) => rankOf(a) - rankOf(b));
     return {
       title: [...new Set(ranked.map(nameOf))].join(' + '),
       category: ranked[0]?.category,
       detail: [
         countLabel,
         describeTowns(events),
-        describeTime(real.length ? real : ranked, now),
+        describeTime(events, now),
       ].filter(Boolean).join(' | '),
     };
   } catch {

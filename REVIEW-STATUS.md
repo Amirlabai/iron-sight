@@ -155,5 +155,5 @@
 - **Concrete UX (do not regress):** collapsed sheet = **fully hidden** (no pill, no tabs), the arrow button or the live alert line opens it; mobile clock **below** 45px bar (not in bar); sheet `useMotionValue` Y; measured sheet height.
 - **Pass #2 (re-appended):** WS filter deps, context memo, leaflet peek var, lazy map, resize debounce, duplicate sidebar measure paths — see priority **12–16** and section rows above.
 - Remaining: priority **12–16** + open `[ ]` rows (drone rAF, PWA stale cache, `will-change`, etc.).
-- Smoke: cold load, **pill flush to bottom**, tab switch (no auto-expand), **history filter (no WS flash)**, Add to Home Screen vs Safari tab.
+- Smoke: cold load, **collapsed sheet fully hidden**, tab switch (no auto-expand), **history filter (no WS flash)**, Add to Home Screen vs Safari tab.
 
