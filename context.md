@@ -33,6 +33,11 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 - newsFlash persisted to `newsflash_history` with `lifecycle_status` (`ended` / `superseded` / `cleared`); excluded from origin ML.
 - newsFlash ghosts superseded by overlapping confirmed missile alerts.
 
+## Operator access
+
+- `MISSION_KEY` (backend) must be set. `src/api/mission_auth.py` refuses all protected history routes if it is missing or if `X-Mission-Key` does not match.
+- No secret has a default value in the code. `tests/test_no_leaked_secrets.py` compares local `.env` secrets with the tracked files.
+
 ## Architecture
 
 | Layer | Stack | Notes |

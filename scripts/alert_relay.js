@@ -13,7 +13,11 @@ const oref = require('pikud-haoref-api');
 
 // --- Tactical Configuration ---
 const PORT = process.env.PORT || 3001;
-const AUTH_KEY = process.env.RELAY_AUTH_KEY || 'IStac8F12B9A3C4D5E2F17B096D8E';
+const AUTH_KEY = process.env.RELAY_AUTH_KEY;
+if (!AUTH_KEY) {
+    console.error('[RELAY_CONFIG] RELAY_AUTH_KEY is not set. Set it to the same value as on the backend.');
+    process.exit(1);
+}
 
 const server = http.createServer((req, res) => {
     // 1. Authentication Check

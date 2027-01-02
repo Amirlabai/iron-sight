@@ -8,6 +8,12 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 ## Recently completed
 
+### Operator access check (2027-01-02)
+
+- `mission_auth.py`: one check for all 8 protected routes. Requests are refused if `MISSION_KEY` is not set.
+- History Fixer, Origin Replay and `alert_relay.js` have no default keys. The tools are read-only without a key; the relay does not start without one.
+- Tests: `test_mission_auth.py`, `test_no_leaked_secrets.py` (fails if a local `.env` secret is in a tracked file).
+
 ### Second wave keeps the origin of the early warning, and posts are saved (2027-01-02)
 
 - Cause: the first wave ended the early warning, so a second wave more than 5 minutes later could not be Iran or Yemen. At 15:43, 276 towns showed as a Gaza salvo.
