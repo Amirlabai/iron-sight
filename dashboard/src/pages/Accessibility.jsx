@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import LegalPageLayout from '../components/LegalPageLayout';
-import { LEGAL_CONTACT_EMAIL, LEGAL_CONTACT_NAME, joinUrl } from '../config/seoConfig';
+import { LEGAL_CONTACT_EMAIL, LEGAL_CONTACT_NAME } from '../config/seoConfig';
 
 export default function Accessibility() {
   const [submitted, setSubmitted] = useState(false);

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import {
@@ -14,8 +14,13 @@ import {
   mergeMapZoomLevels,
   parseZoomDraft,
 } from '../../utils/mapZoomLevels';
+import { effectiveScope, geoErrorText } from '../../utils/locationStatus';
+import { getNotificationSupport, NOTIFICATION_SUPPORT_TEXT } from '../../utils/notificationSupport';
 import PreferenceSwitch from './PreferenceSwitch';
 import './AlertPreferencesPanel.css';
+
+/** Wait this long after the last radius step before telling the push server. */
+const RADIUS_SYNC_MS = 500;
 
 export default function AlertPreferencesPanel({
   prefs,
@@ -28,6 +33,8 @@ export default function AlertPreferencesPanel({
 }) {
   const overlayRef = useRef(null);
   const [busy, setBusy] = useState(false);
+  const syncTimerRef = useRef(null);
+  const pendingSyncRef = useRef(null);
   const zoomKeys = useMemo(() => getAllMapZoomLevelKeys(), []);
 
   const levelsToDraftStrings = useCallback(
@@ -53,25 +60,50 @@ export default function AlertPreferencesPanel({
     setDraftZoom(levelsToDraftStrings(next));
   }, [prefs.mapZoomLevels, setPrefs, zoomKeys, levelsToDraftStrings]);
 
+  const syncNow = useCallback(
+    (values) => {
+      const merged = { ...pendingSyncRef.current, ...values };
+      clearTimeout(syncTimerRef.current);
+      pendingSyncRef.current = null;
+      syncPushFromPrefs?.(merged);
+    },
+    [syncPushFromPrefs],
+  );
+
+  const flushPendingSync = useCallback(() => {
+    if (pendingSyncRef.current) syncNow();
+  }, [syncNow]);
+
+  const syncSoon = (values) => {
+    pendingSyncRef.current = { ...pendingSyncRef.current, ...values };
+    clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(flushPendingSync, RADIUS_SYNC_MS);
+  };
+
+  useEffect(() => flushPendingSync, [flushPendingSync]);
+
   const handleClose = useCallback(() => {
+    flushPendingSync();
     commitAllZoomDrafts();
     flushPersistPrefs?.();
     onClose();
-  }, [commitAllZoomDrafts, flushPersistPrefs, onClose]);
+  }, [flushPendingSync, commitAllZoomDrafts, flushPersistPrefs, onClose]);
 
   useFocusTrap(overlayRef, { active: true, onEscape: handleClose });
 
-  const notifyGranted =
-    prefs.notifyPermission === 'granted' ||
-    (typeof Notification !== 'undefined' && Notification.permission === 'granted');
+  const notifyGranted = prefs.notifyPermission === 'granted';
+  const notifySupport = getNotificationSupport();
   const geoGranted = prefs.geoPermission === 'granted';
+  const locationNote =
+    geoErrorText(prefs.geoError) ||
+    (prefs.scopeReset ? 'Location is off, so your alert scope is now All alerts.' : '');
 
   const handleNotifyToggle = async (on) => {
     if (!on) return;
     setBusy(true);
     await requestNotificationPermission();
     setBusy(false);
-    syncPushFromPrefs?.();
+    syncNow();
   };
 
   const handleGeoToggle = async (on) => {
@@ -80,12 +112,12 @@ export default function AlertPreferencesPanel({
       await requestGeolocation();
     } else {
       setPrefs(
-        { geoPermission: 'denied', location: null, locationUpdatedAt: null },
+        { geoPermission: 'denied', geoError: null, location: null, locationUpdatedAt: null },
         { includeLocation: true },
       );
     }
     setBusy(false);
-    syncPushFromPrefs?.();
+    syncNow();
   };
 
   const handleMapPinToggle = (on) => {
@@ -108,15 +140,14 @@ export default function AlertPreferencesPanel({
   };
 
   const handleScopeChange = (scope) => {
-    const effective =
-      (scope === 'radius' || scope === 'exact') && !geoGranted ? 'all' : scope;
-    setPrefs({ scope: effective });
-    syncPushFromPrefs?.();
+    const usable = effectiveScope(scope, geoGranted);
+    setPrefs({ scope: usable });
+    syncNow({ scope: usable });
   };
 
   const handleRadiusChange = (radiusKm) => {
     setPrefs({ radiusKm });
-    syncPushFromPrefs?.();
+    syncSoon({ radiusKm });
   };
 
   const renderZoomField = (key) => (
@@ -168,6 +199,9 @@ export default function AlertPreferencesPanel({
             <div className="alert-prefs-panel__label" id="pref-notify-label">
               <strong>Background notifications</strong>
               <small>Alerts when the app is in the background</small>
+              {!notifyGranted && notifySupport !== 'supported' ? (
+                <small className="alert-prefs-panel__hint">{NOTIFICATION_SUPPORT_TEXT[notifySupport]}</small>
+              ) : null}
               {!notifyGranted && prefs.notifyPermission === 'denied' ? (
                 <small className="alert-prefs-panel__hint">
                   Blocked in browser settings. Enable there, then turn on here.
@@ -179,7 +213,7 @@ export default function AlertPreferencesPanel({
                 id="pref-notify"
                 label="Background notifications"
                 checked={notifyGranted}
-                disabled={busy || notifyGranted}
+                disabled={busy || notifyGranted || notifySupport !== 'supported'}
                 onChange={handleNotifyToggle}
               />
             </div>
@@ -189,6 +223,9 @@ export default function AlertPreferencesPanel({
             <div className="alert-prefs-panel__label" id="pref-geo-label">
               <strong>Use my location</strong>
               <small>Filter alerts by distance on this device</small>
+              {!geoGranted && locationNote ? (
+                <small className="alert-prefs-panel__hint" role="alert">{locationNote}</small>
+              ) : null}
             </div>
             <div className="alert-prefs-panel__control">
               <PreferenceSwitch
@@ -266,6 +303,16 @@ export default function AlertPreferencesPanel({
             <div className="alert-prefs-panel__label" id="pref-scope-label">
               <strong>Alert scope</strong>
               <small>Which threats trigger sound and push</small>
+              {notifyGranted && prefs.pushOutOfDate ? (
+                <>
+                  <small className="alert-prefs-panel__hint" role="alert">
+                    Background alerts were not updated and may still use your earlier settings.
+                  </small>
+                  <button type="button" className="alert-prefs-panel__zoom-reset" onClick={() => syncNow()}>
+                    Try again
+                  </button>
+                </>
+              ) : null}
             </div>
             <div className="alert-prefs-panel__control alert-prefs-panel__scope">
               <select
@@ -299,6 +346,9 @@ export default function AlertPreferencesPanel({
                   max={RADIUS_MAX_KM}
                   value={prefs.radiusKm ?? DEFAULT_RADIUS_KM}
                   onChange={(e) => handleRadiusChange(Number(e.target.value))}
+                  onPointerUp={flushPendingSync}
+                  onTouchEnd={flushPendingSync}
+                  onBlur={flushPendingSync}
                 />
               </div>
             </div>

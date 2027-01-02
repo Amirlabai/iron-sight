@@ -6,6 +6,8 @@ import {
   RADIUS_MIN_KM,
   RADIUS_MAX_KM,
 } from '../../utils/alertMatching';
+import { effectiveScope, geoErrorText } from '../../utils/locationStatus';
+import { getNotificationSupport, NOTIFICATION_SUPPORT_TEXT } from '../../utils/notificationSupport';
 
 const STEPS = ['notify', 'gps', 'scope', 'confirm'];
 
@@ -17,12 +19,11 @@ export default function AlertPreferencesWizard({
   completeOnboarding,
 }) {
   const [stepIndex, setStepIndex] = useState(0);
-  const [scope, setScope] = useState(prefs.scope || 'all');
+  const [pickedScope, setScope] = useState(prefs.scope || 'all');
   const [radiusKm, setRadiusKm] = useState(prefs.radiusKm ?? DEFAULT_RADIUS_KM);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [notifyStatus, setNotifyStatus] = useState(prefs.notifyPermission);
-  const [geoStatus, setGeoStatus] = useState(prefs.geoPermission);
   const overlayRef = useRef(null);
 
   useFocusTrap(overlayRef, {
@@ -31,7 +32,10 @@ export default function AlertPreferencesWizard({
   });
 
   const step = STEPS[stepIndex];
-  const geoGranted = geoStatus === 'granted' || prefs.geoPermission === 'granted';
+  const geoGranted = prefs.geoPermission === 'granted';
+  const scope = effectiveScope(pickedScope, geoGranted);
+  const geoNote = geoGranted ? '' : geoErrorText(prefs.geoError);
+  const notifySupport = getNotificationSupport();
   const notifyGranted = notifyStatus === 'granted' || prefs.notifyPermission === 'granted';
 
   const next = () => setStepIndex((i) => Math.min(i + 1, STEPS.length - 1));
@@ -47,23 +51,21 @@ export default function AlertPreferencesWizard({
 
   const handleEnableGps = async () => {
     setBusy(true);
-    try {
-      await requestGeolocation();
-      setGeoStatus('granted');
-    } catch {
-      setGeoStatus('denied');
-    }
+    const loc = await requestGeolocation();
     setBusy(false);
-    next();
+    // On failure stay here, so the reason is seen and can be retried.
+    if (loc) next();
   };
 
   const handleFinish = async () => {
     setBusy(true);
     setSaveError('');
-    const effectiveScope =
-      (scope === 'radius' || scope === 'exact') && !geoGranted ? 'all' : scope;
     try {
-      const result = await completeOnboarding({ scope: effectiveScope, radiusKm });
+      const result = await completeOnboarding({ scope, radiusKm });
+      if (result?.scopeFallback) {
+        setSaveError('Your location could not be read, so your scope was saved as All alerts.');
+        return;
+      }
       if (result?.pushDeferred) {
         setSaveError(
           'Preferences saved. Close and reopen the app (or reload once) to finish enabling notifications.'
@@ -110,13 +112,16 @@ export default function AlertPreferencesWizard({
             <Bell size={32} className="alert-prefs-icon" />
             <h2 id="alert-prefs-title">Background alerts</h2>
             <p className="alert-prefs-desc">
-              Enable notifications so Iron Sight can warn you when alerts match your rules, even when the app is closed.
+              {NOTIFICATION_SUPPORT_TEXT[notifySupport] ||
+                'Enable notifications so Iron Sight can warn you when alerts match your rules, even when the app is closed.'}
             </p>
-            <button type="button" className="alert-prefs-primary" disabled={busy} onClick={handleEnableNotify}>
-              Enable notifications
-            </button>
+            {notifySupport === 'supported' && (
+              <button type="button" className="alert-prefs-primary" disabled={busy} onClick={handleEnableNotify}>
+                Enable notifications
+              </button>
+            )}
             <button type="button" className="alert-prefs-secondary" onClick={next}>
-              Not now <ChevronRight size={14} />
+              {notifySupport === 'supported' ? 'Not now' : 'Continue without notifications'} <ChevronRight size={14} />
             </button>
           </>
         )}
@@ -128,11 +133,14 @@ export default function AlertPreferencesWizard({
             <p className="alert-prefs-desc">
               GPS is used only on your device and our server to filter alerts by distance. We do not store your name or identity.
             </p>
-            <button type="button" className="alert-prefs-primary" disabled={busy} onClick={handleEnableGps}>
-              Enable location
-            </button>
+            {geoNote && <p className="alert-prefs-error" role="alert">{geoNote}</p>}
+            {prefs.geoError !== 'unsupported' && (
+              <button type="button" className="alert-prefs-primary" disabled={busy} onClick={handleEnableGps}>
+                {geoNote ? 'Try again' : 'Enable location'}
+              </button>
+            )}
             <button type="button" className="alert-prefs-secondary" onClick={next}>
-              Skip for now <ChevronRight size={14} />
+              {geoNote ? 'Continue with All alerts' : 'Skip for now'} <ChevronRight size={14} />
             </button>
           </>
         )}
@@ -142,6 +150,7 @@ export default function AlertPreferencesWizard({
             <Target size={32} className="alert-prefs-icon" />
             <h2 id="alert-prefs-title">Alert scope</h2>
             <p className="alert-prefs-desc">Choose which threats should trigger sound and push alerts.</p>
+            {geoNote && <p className="alert-prefs-error" role="alert">{geoNote}</p>}
 
             <div className="alert-prefs-options" role="radiogroup" aria-label="Alert scope">
               <label className={`alert-prefs-option ${scope === 'all' ? 'selected' : ''}`}>
@@ -224,11 +233,9 @@ export default function AlertPreferencesWizard({
               <li>Location: {geoGranted ? 'On' : 'Off'}</li>
               <li>
                 Scope:{' '}
-                {scope === 'all' && 'All alerts'}
-                {scope === 'radius' && geoGranted && `Within ${radiusKm} km`}
-                {scope === 'radius' && !geoGranted && 'All alerts (GPS required for radius)'}
-                {scope === 'exact' && geoGranted && 'Exact location only'}
-                {scope === 'exact' && !geoGranted && 'All alerts (GPS required for exact)'}
+                {scope === 'all' && (pickedScope === 'all' ? 'All alerts' : 'All alerts (location is off)')}
+                {scope === 'radius' && `Within ${radiusKm} km`}
+                {scope === 'exact' && 'Exact location only'}
               </li>
             </ul>
             {saveError && <p className="alert-prefs-error" role="alert">{saveError}</p>}

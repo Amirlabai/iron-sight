@@ -28,6 +28,7 @@ import { useSyncRefs } from '../hooks/useSyncRefs';
 import missileSound from '../assets/sounds/missile_alert.mp3';
 import droneSound from '../assets/sounds/hostileAircraftIntrusion_alert.mp3';
 import { filterEventsByScope, matchesAlertScope, buildAlertNotifyKey } from '../utils/alertMatching';
+import { showAlertNotification } from '../utils/alertNotification';
 import { useAlertPreferences } from '../hooks/useAlertPreferences';
 import { useThemeMode } from '../hooks/useThemeMode';
 import { agentDebugBurst, agentDebugLog, WS_MESSAGE_BURST } from '../utils/agentDebugLog';
@@ -107,19 +108,26 @@ function useScopedNotifications(liveEvents, alertPrefs) {
         scope: alertPrefs?.scope || 'all',
         radiusKm: alertPrefs?.radiusKm,
       });
-      if (!match) return;
-      const cities = (event.all_cities || []).slice(0, 3).map((c) => (typeof c === 'object' ? c.name : c)).filter(Boolean);
-      const body = cities.length ? cities.join(', ') : 'Active threat detected';
-
-      if (document.hidden) {
-        new Notification(`IRON SIGHT — ${event.title || 'Alert'}`, {
-          body,
-          icon: '/icon-192.png',
-          tag: event.id,
-        });
-      }
+      if (match && document.hidden) showAlertNotification(event);
     });
   }, [liveEvents, alertPrefs]);
+}
+
+const asList = (value) => (Array.isArray(value) ? value : []);
+
+/** An error here would stop the whole app, so an unreadable history row costs only this view. */
+function buildTimeFrameEvents(history, isMerged, liveEvents) {
+  try {
+    if (isMerged) return hydrateEventsForMap(mergeTimeFrameEvents(history));
+  } catch (err) {
+    console.warn('Merging history failed, showing it unmerged:', err);
+  }
+  try {
+    return hydrateEventsForMap(history);
+  } catch (err) {
+    console.warn('History cannot be drawn, showing live events:', err);
+    return liveEvents;
+  }
 }
 
 export function TacticalProvider({ children }) {
@@ -749,10 +757,7 @@ export function TacticalProvider({ children }) {
     if (viewMode === 'sandbox') return sandboxEvent ? [sandboxEvent] : [];
     if (viewMode === 'archive') return archiveEvent ? [archiveEvent] : [];
     if (viewMode === 'timeframe') {
-      const base = mergeTimeFrameClusters
-        ? mergeTimeFrameEvents(filteredHistory)
-        : filteredHistory;
-      return hydrateEventsForMap(base);
+      return buildTimeFrameEvents(filteredHistory, mergeTimeFrameClusters, liveEvents);
     }
     return liveEvents;
   }, [viewMode, liveEvents, filteredHistory, archiveEvent, sandboxEvent, mergeTimeFrameClusters]);
@@ -764,9 +769,10 @@ export function TacticalProvider({ children }) {
       ? filteredHistory
       : renderableEvents;
 
-  const hasSimulation = (viewMode === 'live' ? liveEvents : renderableEvents).some(e => e.is_simulation);
-  const totalClusters = sidebarEvents.reduce((acc, ev) => acc + (ev.clusters?.length || 0), 0);
-  const totalTargets = sidebarEvents.reduce((acc, ev) => acc + (ev.clusters?.reduce((a, c) => a + (c.cities?.length || 0), 0) || 0), 0);
+  const hasSimulation = (viewMode === 'live' ? liveEvents : renderableEvents).some(e => e?.is_simulation);
+  const sidebarClusters = sidebarEvents.flatMap(ev => asList(ev?.clusters).filter(Boolean));
+  const totalClusters = sidebarClusters.length;
+  const totalTargets = sidebarClusters.reduce((acc, c) => acc + asList(c.cities).length, 0);
   const tacticalColor = viewMode === 'sandbox' ? TACTICAL_BLUE : TACTICAL_RED;
   const highlightColor = viewMode === 'sandbox' ? HIGHLIGHT_BLUE : HIGHLIGHT_RED;
 

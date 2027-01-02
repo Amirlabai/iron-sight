@@ -42,7 +42,7 @@
 
 ### Prerequisites
 - Python 3.12+
-- Node.js 18+
+- Node.js 20.19+ or 22.12+ (CI uses Node 22)
 - MongoDB Atlas Connection String
 
 ### 1. Backend Setup
@@ -60,6 +60,19 @@ npm install
 npm run dev
 ```
 *The dashboard will be available at http://localhost:5173.*
+
+### 3. Checks
+`.github/workflows/ci.yml` runs these on every pull request and on every push to `main` (Python 3.12, Node 22). To run them locally:
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest tests/
+
+cd ../dashboard
+npm ci
+npx vitest run
+npx eslint .
+```
 
 **Production URL:** [Live Israel alert map — Iron Sight](https://iron-sight-drab.vercel.app/)
 

@@ -8,7 +8,7 @@ import {
   TriangleAlert
 } from 'lucide-react';
 import { useTactical } from '../../context/TacticalContext';
-import { formatTime, formatDateTime, dateToDisplay, displayToDate } from '../../utils/formatters';
+import { formatTime, formatDateTime } from '../../utils/formatters';
 import {
   CATEGORY_COLORS,
   categoryTint,
@@ -61,7 +61,7 @@ export default function Sidebar() {
     historyFilter, setHistoryFilter,
     timeFrame, setTimeFrame, originFilter, setOriginFilter, filteredHistory, originFilterLoading,
     mergeTimeFrameClusters, setMergeTimeFrameClusters, setViewMode, setMapConfig,
-    renderableEvents, sidebarEvents,
+    sidebarEvents,
     historyHasMore, historyLoadingMore, loadMoreHistory,
     liveFeed,
   } = useTactical();
@@ -360,7 +360,7 @@ export default function Sidebar() {
                 value={originFilter}
                 onChange={setOriginFilter}
                 items={ORIGIN_FILTER_ITEMS}
-                renderItem={({ id, label }, { isSelected, onSelect }) => (
+                renderItem={({ label }, { isSelected, onSelect }) => (
                   <button
                     type="button"
                     className={`filter-tab filter-tab-origin ${isSelected ? 'active' : ''}`}

@@ -57,11 +57,11 @@ export const parseEventTimeMs = (ts) => {
 };
 
 /**
- * Returns a copy of events sorted newest-first by `time`.
+ * Returns a copy of events sorted newest-first by `time`. Empty (null) entries are left out.
  */
 export const sortEventsByLatestFirst = (events) => {
   if (!events?.length) return events || [];
-  return [...events].sort(
+  return events.filter(Boolean).sort(
     (a, b) => parseEventTimeMs(b.time) - parseEventTimeMs(a.time),
   );
 };

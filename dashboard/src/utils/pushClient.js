@@ -1,25 +1,19 @@
 import { TACTICAL_API_URL } from './constants';
+import { withTimeout } from './withTimeout';
 
 const PUSH_TOKEN_HEADER = 'X-Push-Client-Token';
 const SW_URL = '/sw.js';
 const SW_READY_MS = 20000;
 const PUSH_SUBSCRIBE_MS = 15000;
 const FETCH_MS = 15000;
-
-function withTimeout(promise, ms, message) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(message)), ms);
-    }),
-  ]);
-}
+const SW_UPDATE_MS = 5000;
+const FETCH_TIMEOUT_TEXT = 'Request timed out — check connection and try again';
 
 async function fetchWithTimeout(url, options = {}) {
   const res = await withTimeout(
     fetch(url, options),
     FETCH_MS,
-    'Request timed out — check connection and try again'
+    FETCH_TIMEOUT_TEXT
   );
   return res;
 }
@@ -96,9 +90,9 @@ export async function ensureServiceWorkerRegistration() {
     });
   } else {
     try {
-      await reg.update();
+      await withTimeout(reg.update(), SW_UPDATE_MS, 'Service worker update timed out');
     } catch {
-      /* offline or throttled — use existing registration */
+      /* slow, offline or throttled — use existing registration */
     }
   }
 
@@ -143,8 +137,8 @@ export async function unsubscribeFromPush(endpoint, clientToken) {
   return null;
 }
 
-export async function syncPushSubscription({ subscription, scope, radiusKm, location }) {
-  const res = await fetchWithTimeout(`${TACTICAL_API_URL}/api/push/subscribe`, {
+async function postSubscription({ subscription, scope, radiusKm, location }) {
+  const res = await fetch(`${TACTICAL_API_URL}/api/push/subscribe`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -161,6 +155,19 @@ export async function syncPushSubscription({ subscription, scope, radiusKm, loca
   }
   const data = await res.json().catch(() => ({}));
   return { ok: true, clientToken: data.client_token };
+}
+
+/**
+ * Gives up after FETCH_MS, body included, but does not abort: the server may already have the
+ * request, and only its own end tells when it can no longer overwrite a newer one. Callers that
+ * care get the request itself through `onRequest`.
+ *
+ * @param {{ onRequest?: (request: Promise<{ ok: boolean }>) => void }} args
+ */
+export async function syncPushSubscription({ onRequest, ...settings }) {
+  const request = postSubscription(settings);
+  onRequest?.(request);
+  return withTimeout(request, FETCH_MS, FETCH_TIMEOUT_TEXT);
 }
 
 export async function patchPushLocation(endpoint, location, clientToken) {

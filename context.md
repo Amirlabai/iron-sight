@@ -66,6 +66,10 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 - Map: Leaflet, origin corridors, country silhouettes (`countries.json`), city boundary strokes, `TacticalMotionLayer` (missiles + interceptors), `TrackingDrone` (drones), `UserLocationMarker` (blue dot when geo granted). Motion sprites: inbound `rocket.png`, interceptors `anti-missile.png`, drones `drone.png`; PNG top = forward for rotatable units; `screenBearingBetween` + `motionSpriteTransformCss`; center via Leaflet `iconAnchor` + wrap flex; optional `SPRITE_HEADING_OFFSET_DEG` in `trajectoryPaths.js`.
 - Mobile shell: fixed bottom sheet, motion-value drag, 45px header — see Mobile Shell Spec.
 - Alert prefs: scoped push (all/radius/exact), partitioned localStorage/sessionStorage, optional Telegram Kfar Kama alerts.
+- Alert scope without a known position: the dashboard (`matchesAlertScope`) alerts for everything and asks the push server for all alerts until a position is known. The backend (`alert_matching.py`) returns no match for radius/exact without a position.
+- Coordinates that are not numbers are skipped (`readEventPoints` in `mapGeometry.js`). If the distance to an event cannot be judged (no usable coordinates, or some unreadable), a radius/exact scope alerts. The backend returns no match, or fails, in that case.
+- In-page alert notification (tab hidden): `showAlertNotification` goes through the service worker, because Chrome for Android throws on `new Notification()`. It has the same tag, options and words as the push (`sw.js`, `format_push_body`), so a person with push on gets one notification per alert. It never throws and is never awaited.
+- A render error is kept inside one part by `ErrorBoundary`. One is around each part in `App.jsx`, one around the dashboard (below `TacticalProvider`, so the connection and the sound go on) and the outermost in `main.jsx`. They offer a reload and never reload by themselves. The alert list, the map and the live alert line are tried again once for each new list of alerts (`resetKeys`), so one odd event does not hide the next alerts.
 - Simulation (`is_simulation`): dashboard WebSocket only; no Web Push, Telegram, salvo persist, or `event_logs` lifecycle writes. Local relay: `backend/simulator/` on `127.0.0.1:8081` with `IRON_SIGHT_DEV=1` and matching `RELAY_AUTH_KEY`.
 
 ## Frontend module map
@@ -75,6 +79,8 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 | `context/TacticalProvider.jsx` | Global state, WS lifecycle, audio |
 | `utils/liveFeed.js`, `hooks/useLiveFeed.js` | Live / connecting / no-live-data state; time limits (15 s health, 45 to 60 s silent socket) |
 | `utils/constants.js` | Env, WS URLs, colors, geodata |
+| `utils/alertNotification.js` | System notification for a live alert while the tab is hidden |
+| `components/ErrorBoundary/` | `ErrorBoundary` and what it shows: whole app stopped, map stopped, strip that names the stopped parts |
 | `components/Map/MapViewer.jsx` | Leaflet container |
 | `components/Map/ThreatOverlay.jsx` | Clusters, trajectories, boundaries |
 | `components/Map/TacticalMotionLayer.jsx` | Missile intercept animation |

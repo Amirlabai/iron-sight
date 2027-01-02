@@ -42,6 +42,14 @@ This document defines the mandatory UI design standards and color palettes for t
 *   **Connecting**: grey pill between page load and the first `health_status` (maximum 15 s). It is neither a warning nor "live". A failed connection shows the strip at once.
 *   **Mute Toggle**: Global audio control for tactical alerts.
 
+### **B2. PART OF THE APP STOPPED (`ErrorNotices.jsx`)**
+*   **Whole app:** full screen on `--bg-primary`, orange title `IRON SIGHT STOPPED WORKING`, the words "Alerts are not being shown. Reload the page." and a `RELOAD` button (`.return-live-btn`). Plain markup: no context, router, map or icons.
+*   **One part:** same orange strip as "No live data" under the header, `PART OF THE APP STOPPED`, with the names of the stopped parts and a `RELOAD` button. It is in the page flow and never over the map. If there is no live data too, both strips show. A stopped footer, cookie notice or page information shows no strip. The name leaves the strip when the part works again.
+*   **Map:** the empty map area says `MAP STOPPED`, "Alerts are not drawn here".
+*   **Alert list:** the side panel, or the open sheet on a phone, says `ALERT LIST STOPPED`, "Alerts may be missing. Reload the page." and has the `RELOAD` button. Never an empty sheet.
+*   **Retry:** the alert list, the map and the live alert line try again with each new list of alerts. The notices go away when that works.
+*   **Never** write anything here that can be read as "no alerts". Never reload without a tap.
+
 ### **C. INTELLIGENCE MAP (Leaflet Engine)**
 *   **Polygon Boundaries**: Dynamic coloring based on origin (Threat vs Base).
 *   **Trajectory Vectoring**: Dashed lines connecting Origin Pins to Target Centroids.
@@ -59,14 +67,14 @@ Full contract: [MOBILE_SHELL_SPEC.md](./MOBILE_SHELL_SPEC.md). Summary:
 
 | State | What user sees |
 |--------|----------------|
-| **Collapsed** | Drag pill strip only (no tab labels). Pull up to expand. |
-| **Expanded** | Tabs (LIVE / HISTORY / SANDBOX) + panel content. |
+| **Collapsed** | Nothing of the sheet. The arrow button (bottom left) opens it. During an alert the live alert line is at the bottom edge and opens it too. |
+| **Expanded** | Tabs (LIVE / HISTORY) + panel content. |
 
-*   **Peek measurement:** `.sidebar-drag-zone` height only (not tabs).
-*   **Collapse offset:** measured `sidebarHeight - peekHeight`, not viewport × 0.78.
+*   **Live alert line** (`LiveAlertLine.jsx`): solid panel background, 3px top border and shield icon in the alert colour (`CATEGORY_COLORS`) of the most dangerous type, title 16px bold and details 15px in `--text-main`. In the light theme an early warning uses `--text-sub`, because its own colour is white. The line does not use the simulation flag, because the backend can set it on a real alert when a simulated one merges with it. The cookie notice and the setup wizard wait until the alert is over. Without live data: dashed border and an orange `NOT LIVE: LAST KNOWN STATE` (same orange as the no live data strip).
+*   **Collapse offset:** measured sidebar height, not viewport × ratio.
 *   **Drag:** `useMotionValue(y)` — never `animate={{ y }}` on the draggable aside.
 *   **Tab tap:** switches panel only; does not force-expand the sheet.
-*   **Handle:** ~40px pill (`::after`), safe-area on drag zone; sheet flush to viewport bottom (`position: fixed`).
+*   **Handle:** the tab row; sheet flush to viewport bottom (`position: fixed`).
 
 ### **F. MOBILE HEADER (≤1024px)**
 

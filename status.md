@@ -24,6 +24,35 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] After the deploy: confirm `POST_ARCHIVE: N posts saved` in the Render log and run the replay script with MongoDB as the source.
 - [ ] A lone alert with few towns near a large barrage can still get a wrong Gaza origin.
 
+### Alert settings that tell the truth, and no blank app on Android (2027-01-02)
+
+- Cause: with location refused, the setup wizard still said "Location: On" and offered "Near me", which then never alerted. The settings panel sent the old scope and radius to the push server and put them back on screen. On iPhone the notification button did nothing.
+- `useAlertPreferences.js`, `AlertPreferencesWizard.jsx`, `AlertPreferencesPanel.jsx`: the real reason is shown, and the scope goes back to All alerts without location permission. The newest choice is the last one the server receives, and a failed update is shown with "Try again". iPhone shows the "Add to Home Screen" steps.
+- `alertMatching.js`: "Near me" and "Exact location" also alert in the app while the position is not known.
+- Cause of the blank app: Chrome on Android throws an error on `new Notification()`, and nothing caught errors, so one alert in the background removed the whole app.
+- `alertNotification.js`: the notification goes through the service worker, with the same tag and the same words as the push, so the same alert shows one notification. A failure is only logged. The sound, the map and the list do not wait for it.
+- `ErrorBoundary.jsx`, `ErrorNotices.jsx`, `App.jsx`, `main.jsx`: if one part breaks, the others stay and a strip under the header names it, with a RELOAD button. If everything breaks, the screen says that alerts are not being shown.
+- A stopped alert list or map is tried again with every new list of alerts, so one odd event does not hide the next alerts. While the list is stopped, its place (on a phone, the open sheet) says "ALERT LIST STOPPED".
+- `TacticalProvider.jsx`, `formatters.js`: an event with unreadable parts no longer stops the whole app, and an empty event is left out. History that cannot be merged is shown unmerged; if it cannot be drawn at all, the map shows the live events.
+- `mapGeometry.js`, `mapZoomPresets.js`: a coordinate that is not a number is skipped and no longer stops the app. If the distance to an alert cannot be judged, the person is alerted.
+- Tests: `alertSettings.test.jsx`, `pushSync.test.jsx`, `alertNotification.test.js`, `TacticalProvider.notification.test.jsx`, `ErrorBoundary.test.jsx`, `App.errorBoundary.test.jsx`, `alertMatching.test.js`, `mapGeometry.test.js`.
+- [ ] Check on a real Android phone: an alert while the app is in the background, and a tap on the notification.
+- [ ] Check on a real iPhone: Add to Home Screen, then turn notifications on.
+- [ ] The push server has no order number for settings, so after a reload or a gateway timeout an old request can still be written last.
+- [ ] The backend scope check does not alert for an event without usable coordinates.
+- [ ] One event that breaks the map stops the whole map until the next list without that event, or a reload.
+
+### Alert in words on the phone (2027-01-02)
+
+- Cause: on a phone the sheet is fully hidden, so a live alert was only red shapes on the map. On a first visit the setup wizard covered the map during the alert.
+- `LiveAlertLine.jsx`, `liveAlertLine.js`: while there is a live alert, a line at the bottom says type, number of towns and the event time with "min ago". A tap returns to live and opens the sheet. All types are named, most dangerous first. The line does not use the simulation flag: the backend can set it on a real alert when a simulated one merges with it.
+- The line stays until there are no live alerts, also in history views. Without live data it says "NOT LIVE: LAST KNOWN STATE".
+- `App.jsx`: the setup wizard waits until there are no live alerts and the sheet is closed. An open wizard is hidden and comes back at the same step. On a phone the cookie notice also waits. Settings opened on purpose stay open.
+- `layout.css`: the map buttons and RETURN TO LIVE do not cover the line.
+- Tests: `liveAlertLine.test.js`, `App.liveAlertLine.test.jsx`.
+- [ ] The backend does not update the time of an event when the same alert comes back with more towns, so the time shown can be older than the last siren.
+- [ ] Check the line on a real iPhone and Android phone (home indicator, large text).
+
 ### No live data warning and ghost alerts (2027-01-02)
 
 - Cause: the dashboard showed "MONITORING AIRSPACE" and 0 / 0 / 0 also when it had no connection or no data. On connect the server did not send an empty alert list, so an ended alert could stay on the map after a reconnect.
@@ -91,6 +120,15 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] `AREAS_ADJACENCY` still has names that are not in the city data. Drones and the other categories therefore use the 5 km limit between neighboring areas.
 - [ ] A lone alert with 1 to 3 towns can still get a wrong guessed origin.
 
+### History time filter: exact window (2027-01-02)
+
+- Cause: event `time` is stored as Jerusalem local time, but the filter compared it as text with a UTC time. "Last 1H" returned 3 hours in winter and 4 hours in summer, and date ranges were cut at the wrong hour.
+- `mongo_manager.py`: each stored shape (no offset, `+02:00`, `+03:00`, UTC, with `T` or a space) is compared with limits written in the same shape. The clock change uses `zoneinfo`. Stored data is not changed.
+- A date range means whole Jerusalem days, first and last day included.
+- In the repeated autumn hour a time without an offset has two readings. The event is shown if either one is inside the window.
+- Regression test: `tests/test_history_time_window.py`.
+- [ ] No code creates an index on `time`. Check in Atlas whether one exists.
+
 ### CARTO watermark on maps: moved to Esri tiles (2027-01-02)
 
 - Cause: CARTO basemaps now require an API key and return an "API KEY REQUIRED" tile with HTTP 200, so the tile check did not catch it.
@@ -99,6 +137,16 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - history-fixer, origin-replay and simulator maps use the same Esri layers.
 - [ ] Deploy to Render, then confirm the picture on the first real Kfar Kama alert (Esri access from the Render IP is not tested).
 - [ ] Dashboard `MapViewer.jsx` uses Esri tiles without `maxNativeZoom={16}`; manual zoom above 16 gets the Esri placeholder tile.
+
+### Lint, dead package and tests on every change (2027-01-02)
+
+- Cause: `dashboard/eslint.config.js` had `languageOptions` twice, so the browser globals were lost and lint gave 211 false errors. No workflow ran the tests.
+- `eslint.config.js`: one `languageOptions`; `motion` and `Icon` used only as JSX tags are no longer called unused. The 11 existing React findings are warnings in their 8 files only (baseline at the end of the file).
+- Removed `pikud-haoref-api` from `dashboard/package.json` (not imported in the dashboard). `scripts/alert_relay.js` on the VPS still needs its own install of it.
+- New `.github/workflows/ci.yml`: backend tests, dashboard tests and lint on pull requests and on push to `main`.
+- `version-sync.yml`: the commit message is read from `env`, so a crafted message cannot run commands.
+- Tests: `dashboard/scripts/lintConfig.test.js`, `dashboard/scripts/workflows.test.js`.
+- Removed the last unused names in `App.jsx` and `Sidebar.jsx`; lint passes with 0 errors.
 
 ### Relay outage diagnosis + Telegram relay prototype (2026-11-11)
 
