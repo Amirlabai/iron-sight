@@ -201,7 +201,7 @@ async def _broadcast_multi_alert(ws, store, engine, push_manager=None, telegram_
 
     push_events = [e for e in events_list if not e.get("is_simulation")]
     if push_manager and push_events:
-        await push_manager.notify_matching_subscriptions(push_events)
+        await push_manager.notify_matching_subscriptions(push_events, store.active_events)
 
     if telegram_notifier and events_list:
         active_ids = collect_active_track_ids(events_list, store.active_events)

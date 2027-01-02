@@ -101,6 +101,8 @@ class EventStore:
             "is_transient": stub.get("is_transient", False),
             "lifecycle_status": stub.get("lifecycle_status"),
             "master_id": stub["master_id"],
+            "first_seen": stub["first_seen"],
+            "allow_strategic": stub["allow_strategic"],
         }
 
     def _clustering_view(self):
@@ -126,6 +128,8 @@ class EventStore:
                 "is_transient": stub.get("is_transient", False),
                 "lifecycle_status": stub.get("lifecycle_status"),
                 "master_id": master_id,
+                "first_seen": stub["first_seen"],
+                "allow_strategic": stub["allow_strategic"],
             }
         return view
 
@@ -167,6 +171,9 @@ class EventStore:
         union = self._union_cities_for_master(master_id)
         if not union:
             return None, 0
+        allow_strategic = allow_strategic or any(
+            self._stubs[sid]["allow_strategic"] for sid in self._cluster_stub_ids(master_id)
+        )
         full_analysis = await processor.process(
             a_type,
             [c["name"] for c in union],
@@ -235,7 +242,11 @@ class EventStore:
 
         self._stubs[alert_id] = {
             "member_cities": member_cities,
+            "first_seen": now,
             "last_update_time": now,
+            # Sticky: an early warning was active when this alert arrived. Missile
+            # alerts end the warning, so its later absence says nothing.
+            "allow_strategic": has_newsflash_in_batch,
             "end_time": None,
             "category": a_type,
             "is_transient": a_type == "newsFlash",

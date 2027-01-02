@@ -130,6 +130,11 @@ class TelegramNotifier:
                 continue
             if self._is_stale_active_event(event):
                 continue
+            track_ids = event_track_ids(event)
+            if self._started_alert_ids.intersection(track_ids):
+                # Same event after a merge or a partial all-clear: already announced.
+                self._started_alert_ids.update(track_ids)
+                continue
             try:
                 if self._is_stale_active_event(event):
                     continue

@@ -451,6 +451,8 @@ class TrackingEngine:
             return on_ray, calc_entry
         if calc_entry:
             return self._tactical_fallback_pin(tactical_name), calc_entry
+        if tactical_name in self.boundaries or tactical_name in self.origins:
+            return self._tactical_fallback_pin(tactical_name), None
         return self._project_point(
             centroid, v_lat, v_lon, self._projection_max_depth(origin_name, depth)
         ), None

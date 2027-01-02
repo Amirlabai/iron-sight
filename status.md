@@ -8,6 +8,19 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 ## Recently completed
 
+### Missile event clustering: one barrage is one event (2027-01-02)
+
+- Cause: the Telegram channel splits a barrage into many posts. The merge rule used area names that are not in the city data, needed equal guessed origins, and measured center to center.
+- `cluster_utils.py`: missile alerts merge when their nearest towns are within 5 km and the pause is 5 minutes or less (`MISSILE_MERGE_GAP_KM`, `MISSILE_MERGE_WINDOW_S`). Origin does not block a merge. Area ties are deterministic.
+- A merged event has one origin from all its towns. `event_store.py` remembers that an early warning was active, so Iran does not change to Lebanon or Gaza when the warning ends.
+- `engine.py`: if the line misses the territory, the pin goes to the fixed point of the territory.
+- Push and Telegram do not repeat a notification when a merged event changes its ID or is partly cleared.
+- Regression test: `tests/test_barrage_regression.py` replays the real posts of 2027-01-02.
+- [ ] Deploy when no alerts are active: a restart clears all active events from memory.
+- [ ] Alert delay: the public Telegram page refreshes about once a minute (median 37 s, maximum 61 s on 2027-01-02).
+- [ ] `AREAS_ADJACENCY` still has names that are not in the city data. Drones and the other categories therefore use the 5 km limit between neighboring areas.
+- [ ] A lone alert with 1 to 3 towns can still get a wrong guessed origin.
+
 ### CARTO watermark on maps: moved to Esri tiles (2027-01-02)
 
 - Cause: CARTO basemaps now require an API key and return an "API KEY REQUIRED" tile with HTTP 200, so the tile check did not catch it.

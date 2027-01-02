@@ -17,6 +17,12 @@ TIMEZONE = ZoneInfo("Asia/Jerusalem")
 MIN_IRAN_THRESHOLD = 35
 MAX_IRAN_THRESHOLD = 50
 
+# --- Missile Event Merging ---
+# One barrage arrives as many alerts. Alerts join the same event when their
+# nearest towns are this close and they follow each other within the window.
+MISSILE_MERGE_GAP_KM = 5.0
+MISSILE_MERGE_WINDOW_S = 300
+
 # --- Hull Inflation Factors ---
 DEFAULT_INFLATION_FACTOR = 1.0
 DRONE_INFLATION_FACTOR = 1.5

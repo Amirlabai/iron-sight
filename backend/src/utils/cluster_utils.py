@@ -1,9 +1,17 @@
 import math
 import logging
 import numpy as np
-from scipy.spatial import ConvexHull, QhullError
+from scipy.sparse import csr_matrix, identity
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 from src.utils.text_utils import standardize_name
-from src.utils.config import DEFAULT_INFLATION_FACTOR, DRONE_INFLATION_FACTOR, MISSILE_INFLATION_FACTOR
+from src.utils.config import (
+    DEFAULT_INFLATION_FACTOR,
+    DRONE_INFLATION_FACTOR,
+    MAX_IRAN_THRESHOLD,
+    MISSILE_INFLATION_FACTOR,
+    MISSILE_MERGE_GAP_KM,
+    MISSILE_MERGE_WINDOW_S,
+)
 from src.core.missile_origins import build_missile_origins
 
 logger = logging.getLogger("IronSightClustering")
@@ -98,6 +106,42 @@ def recalculate_unified_metadata(
             
     return centroid, hull
 
+def _town_gap_matrix(items, gap_km):
+    """NxN bool matrix: the nearest towns of two items are at most gap_km apart."""
+    n = len(items)
+    town_idx = {}
+    rows, cols = [], []
+    for i, item in enumerate(items):
+        for c in item.get("cities", []):
+            if c.get("coords"):
+                rows.append(i)
+                cols.append(town_idx.setdefault(tuple(c["coords"]), len(town_idx)))
+    if not town_idx:
+        return np.zeros((n, n), dtype=bool)
+
+    k = len(town_idx)
+    lat, lon = np.radians(np.array(list(town_idx), dtype=np.float64)).T
+    xyz = np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    chord = 2 * np.sin(gap_km / (2 * _R_EARTH))
+    pairs = cKDTree(xyz).query_pairs(chord, output_type="ndarray")
+    near = csr_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(k, k))
+    near = near + near.T + identity(k, format="csr")
+    towns = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, k))
+    return (towns @ near @ towns.T).toarray() > 0
+
+
+def _time_window_matrix(items, window_s):
+    """NxN bool matrix: activity spans are at most window_s apart. Unknown times always match."""
+    start = np.array([
+        np.nan if i.get("first_seen") is None else i["first_seen"] for i in items
+    ], dtype=np.float64)
+    end = np.array([
+        np.nan if i.get("last_seen") is None else i["last_seen"] for i in items
+    ], dtype=np.float64)
+    pause = np.maximum(start[:, None] - end[None, :], start[None, :] - end[:, None])
+    return np.isnan(pause) | (pause <= window_s)
+
+
 def _compute_adjacency_matrix(items, threshold_km):
     """
     Core vectorized adjacency builder.
@@ -106,6 +150,8 @@ def _compute_adjacency_matrix(items, threshold_km):
            - "category": threat category
            - "cities": list of city objects
            - "center": [lat, lon] or None
+           - "first_seen", "last_seen": epoch seconds or None (missiles only)
+    Missiles use town gap + time window; other categories use area and center rules.
     Returns an NxN boolean adjacency matrix.
     """
     n = len(items)
@@ -191,13 +237,19 @@ def _compute_adjacency_matrix(items, threshold_km):
     origin_match = (origins[:, None] == origins[None, :])
     spatial_match = proximate | shared_match
 
-    # Missiles with shared cities merge even when geometry disagrees on origin (ML resolves later)
-    is_missile = categories == "missiles"
-    missile_pair = is_missile[:, None] & is_missile[None, :]
-    relaxed_missile = missile_pair & strong_shared & spatial_match
-
     strict = cat_match & origin_match & spatial_match
-    return strict | relaxed_missile
+
+    # Missiles: the origin of a single alert is a guess, so it does not block a
+    # merge. merge_event_group resolves one origin from all towns.
+    is_missile = categories == "missiles"
+    if not is_missile.any():
+        return strict
+    missile_pair = is_missile[:, None] & is_missile[None, :]
+    missile_match = (
+        _town_gap_matrix(items, MISSILE_MERGE_GAP_KM)
+        & _time_window_matrix(items, MISSILE_MERGE_WINDOW_S)
+    ) | np.eye(n, dtype=bool)
+    return np.where(missile_pair, missile_match, strict)
 
 def _get_connected_components(adj_matrix):
     """Utility to extract components from an adjacency matrix."""
@@ -249,7 +301,7 @@ def group_events(active_events, threshold_km=15, include_all=False):
             
             # Simple dominant area detection
             areas = [c.get("area", "Unknown") for c in cities if c.get("area")]
-            dominant = max(set(areas), key=areas.count) if areas else "Unknown"
+            dominant = max(sorted(set(areas)), key=areas.count) if areas else "Unknown"
             
             # Extract detected origin for origin-aware merging
             trajectories = data.get("trajectories", [])
@@ -261,7 +313,9 @@ def group_events(active_events, threshold_km=15, include_all=False):
                 "origin": origin,
                 "cities": cities,
                 "center": data.get("center"),
-                "dominant_area": dominant
+                "dominant_area": dominant,
+                "first_seen": ev.get("first_seen"),
+                "last_seen": ev.get("last_update_time"),
             })
             
     if not event_items:
@@ -339,13 +393,15 @@ async def merge_event_group(group_ids, active_events, engine=None, use_polygon_h
             allow_strategic = any(
                 ev.get("category") == "newsFlash" and ev.get("end_time") is None
                 for ev in active_events.values()
-            )
+            ) or any(active_events[eid].get("allow_strategic") for eid in sorted_ids)
+            force_iran = allow_strategic and len(merged_all_cities) > MAX_IRAN_THRESHOLD
             spatial_clusters = engine.cluster(merged_all_cities)
             origin_result = await build_missile_origins(
                 engine,
                 spatial_clusters,
                 merged_all_cities,
                 allow_strategic=allow_strategic,
+                force_iran=force_iran,
                 hull_for_cities=lambda cities: _hull_for_cities(
                     engine, cities, merge_factor, use_polygon_hulls
                 ),
@@ -355,6 +411,7 @@ async def merge_event_group(group_ids, active_events, engine=None, use_polygon_h
             base_data["title"] = origin_result["title"]
             base_data["zoom_level"] = origin_result["zoom_level"]
             for key in ("origin_candidates", "origin_ml_scores", "origin_resolved_by", "origin_ml_confidence"):
+                base_data.pop(key, None)  # the lead alert's own guess no longer applies
                 if origin_result.get(key) is not None:
                     base_data[key] = origin_result[key]
         elif engine:
