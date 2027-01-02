@@ -87,7 +87,7 @@ class _Response:
 
 
 async def _run(monkeypatch, steps, source="telegram", relay_url=RELAY, bad=None, on_poll=None,
-               build=None, polls=60):
+               build=None, polls=300):
     """Run main() until `steps` (one page, body or error for each request) are used up."""
     clock = {"now": time.time()}
     monkeypatch.setattr(time, "time", lambda: clock["now"])
@@ -367,7 +367,7 @@ async def test_dead_gap_page_delays_a_readable_alert_by_one_poll_at_most(monkeyp
         assert (await poll((pid, _alert_text("אילת"), 0)))[-1] == f"tg-{pid}"
     assert source.last_ok == last_ok and not source.healthy
     await poll((130, _alert_text("אילת"), 0))
-    assert source.healthy
+    assert source.last_ok > last_ok and not source.healthy  # 126 to 129 are still unread
 
 
 @pytest.mark.parametrize("second_page", SECOND_PAGES)
@@ -378,13 +378,39 @@ async def test_dead_restore_page_delays_the_restart_by_one_poll_at_most(monkeypa
     assert await poll(restored) == ["tg-110"]
     assert not source.healthy
     assert await poll(restored, new) == ["tg-111"]  # the restored alert is not served twice
-    assert source.healthy
+    assert source.last_error is None and not source.healthy
 
 
-async def test_dead_restore_page_is_degraded_but_the_alert_arrives(monkeypatch):
-    page = _page((110, _alert_text("ניר עוז"), 60))
-    run = await _run(monkeypatch, [page, "", page, "", page])
-    assert run.sent == [DEGRADED, ["tg-110"], DEGRADED, OPERATIONAL]
+WINDOW_POLLS = main_module.INACTIVITY_TIMEOUT // POLL_SECONDS
+
+
+@pytest.mark.parametrize("second_page", SECOND_PAGES)
+async def test_dead_restore_page_is_degraded_for_the_restore_window(monkeypatch, second_page):
+    """An alert can be on the page that was not read. New alerts still arrive and end."""
+    quiet = (120, "x", 60)
+    alert, clear = (121, _alert_text("אילת"), 0), (122, _clear_text("אילת"), 0)
+    run = await _run(monkeypatch, [
+        *[_page(quiet), second_page] * 2, _page(quiet), _page(quiet, alert),
+        *[_page(quiet, alert, clear)] * (WINDOW_POLLS + 5),
+    ])
+    sent = [m for m in run.sent if m != "history_sync"]
+    assert sent[:7] == [DEGRADED, DEGRADED, DEGRADED, ["tg-121"], DEGRADED, [], DEGRADED]
+    end = sent.index(OPERATIONAL)
+    # The empty list for the ended alert is not repeated, and there is no reset.
+    assert set(sent[7:end - 1]) == {DEGRADED}
+    assert sent[:end].count(DEGRADED) == WINDOW_POLLS + 1  # the first try, then the window
+    assert sent[end - 1:end + 1] == [[], OPERATIONAL] and DEGRADED not in sent[end:]
+
+
+@pytest.mark.parametrize("second_page", SECOND_PAGES)
+async def test_dead_gap_page_is_degraded_for_the_restore_window(monkeypatch, second_page):
+    late = _page((115, _alert_text("אילת"), 0))
+    run = await _run(
+        monkeypatch, [_page(OLD), *[late, second_page] * 2, *[late] * (WINDOW_POLLS + 5)]
+    )
+    assert run.sent[:5] == [[], OPERATIONAL, OPERATIONAL, ["tg-115"], DEGRADED]
+    health = [m for m in run.sent if m in (OPERATIONAL, DEGRADED)][2:]
+    assert health == [DEGRADED] * WINDOW_POLLS + [OPERATIONAL] * 6
 
 
 async def test_exception_from_the_telegram_poll_sends_degraded(monkeypatch):
@@ -461,6 +487,21 @@ async def test_live_alert_arrives_while_a_restored_one_is_missing(monkeypatch):
         monkeypatch, [_page(OLD, restored), _page(OLD, restored, live)], bad=_fails_once()
     )
     assert run.sent == [DEGRADED, ["tg-102"], DEGRADED]
+
+
+async def test_ended_alert_leaves_the_dashboards_while_a_restored_one_is_missing(monkeypatch):
+    """They show only the list with the live alert, so an empty list clears nothing else."""
+    restored = (101, _alert_text("ניר עוז"), 600)
+    live, clear = (102, _alert_text("זרעית"), 0), (103, _clear_text("זרעית"), 0)
+    run = await _run(
+        monkeypatch,
+        [_page(OLD, restored), _page(OLD, restored, live)]
+        + [_page(OLD, restored, live, clear)] * 6,
+        bad=_fails_once(),
+    )
+    sent = [m for m in run.sent if m != "history_sync"]
+    # Sent once: a dashboard that connects later can still show alerts from before the restart.
+    assert sent == [DEGRADED, ["tg-102"], DEGRADED, []] + [DEGRADED] * 6
 
 
 async def test_purge_runs_but_clears_no_dashboard_while_a_restored_alert_is_missing(monkeypatch):

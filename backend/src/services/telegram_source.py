@@ -22,7 +22,8 @@ Semantics:
 - A page without any post (changed markup, consent or error page with HTTP 200)
   is a failed fetch, never "no alerts": the channel always shows recent posts.
 - A second page (burst gap, restore) that fails costs one poll. If it fails again,
-  the posts in hand are served without it, and the poll does not count as good.
+  the posts in hand are served without it. The skipped posts are never read, so the
+  source is not healthy for `restore_window` seconds: they can hold active alerts.
 """
 
 import html
@@ -186,10 +187,17 @@ class TelegramAlertSource:
         self.last_error = None
         self._extra_page_retry = False  # the last poll stopped at a failed second page
         self._extra_page_error = None  # this poll goes on without a second page
+        self.incomplete_until = 0.0  # skipped posts can hold active alerts until then
 
     @property
     def healthy(self):
-        return self.last_ok is not None and time.time() - self.last_ok <= self.stale_after
+        """For reporting only: what poll() returns was read, and must always be ingested."""
+        now = time.time()
+        return (
+            self.last_ok is not None
+            and now - self.last_ok <= self.stale_after
+            and now >= self.incomplete_until
+        )
 
     async def _fetch(self, session, after=None, before=None):
         url = self.url + (f"?after={after}" if after else f"?before={before}" if before else "")
@@ -232,7 +240,9 @@ class TelegramAlertSource:
             try:
                 await self._ingest(session, now)
                 self.last_error = self._extra_page_error
-                if not self._extra_page_error:
+                if self._extra_page_error:
+                    self.incomplete_until = time.time() + self.restore_window
+                else:
                     # Not `now`: a slow first poll would count as unhealthy and lose its batch.
                     self.last_ok = time.time()
                     self._extra_page_retry = False

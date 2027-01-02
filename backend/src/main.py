@@ -77,15 +77,21 @@ async def main():
     poll_counter = 0
     last_good_fetch = None
     broadcast_due = False  # the alerts changed, but the dashboards do not have them yet
+    alerts_shown = False  # the last alert list sent to the dashboards was not empty
     missing_until = 0  # a restored alert could not be ingested: until then it may be active
 
     async def broadcast_active():
-        nonlocal broadcast_due
+        nonlocal broadcast_due, alerts_shown
         broadcast_due = True
         ws.active_events = store.active_events
-        if not ws.source_read and all(ev["end_time"] is not None for ev in store.values()):
-            return  # no empty list before the first OPERATIONAL; stays due until then
+        active = any(ev["end_time"] is None for ev in store.values())
+        if not active and not alerts_shown and not ws.source_read:
+            # Dashboards can still show alerts from before the restart, so no empty list
+            # before the first OPERATIONAL; it stays due. After a list with alerts they show
+            # only that list, and an alert that ended must go.
+            return
         await _broadcast_multi_alert(ws, store, engine, push_manager, telegram_notifier)
+        alerts_shown = active
         broadcast_due = False
 
     def note_missing(failed):
