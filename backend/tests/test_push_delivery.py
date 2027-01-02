@@ -163,7 +163,7 @@ class TestConcurrency:
                 with lock:
                     running -= 1
 
-        mgr = _manager([_sub(f"https://push.example/{i}") for i in range(20)])
+        mgr = _manager([_sub(f"https://push{i % 2}.example/{i}") for i in range(20)])
         with patch(WEBPUSH, send):
             await mgr.notify_matching_subscriptions([_event()])
         assert mgr.db.set_last_notified.await_count == 20
@@ -219,64 +219,176 @@ class TestDedupe:
         assert fake.sent == [(FCM, "real")]
 
 
-class TestOverlappingFanOuts:
-    async def test_same_event_is_sent_once(self, fake):
-        gate = fake.hold(FCM)
-        mgr = _manager([_sub(FCM), _sub(APPLE)])
-        first = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
-        await _until(fake.started[FCM].is_set)
-        second = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
-        await asyncio.sleep(0.05)
-        gate.set()
-        await asyncio.gather(first, second)
-        assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
+def _growing(towns):
+    return _event("a", all_cities=[
+        {"name": f"town{i}", "coords": [32.08, 34.78]} for i in range(towns)
+    ])
 
-    async def test_new_event_does_not_wait_for_the_running_fan_out(self, fake):
-        gate = fake.hold(FCM)
+
+class TestOverlappingBroadcasts:
+    """
+    While a send is held, notify_matching_subscriptions() only replaces the state and returns,
+    so each `await` below really happens during that send.
+    """
+
+    async def _hold_first_send(self, fake, mgr, events, endpoint=FCM):
+        gate = fake.hold(endpoint)
+        first = asyncio.create_task(mgr.notify_matching_subscriptions(events))
+        await _until(fake.started[endpoint].is_set)
+        return gate, first
+
+    async def test_same_event_is_sent_once(self, fake):
         mgr = _manager([_sub(FCM), _sub(APPLE)])
-        first = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
-        await _until(fake.started[FCM].is_set)
-        second = asyncio.create_task(
-            mgr.notify_matching_subscriptions([_event("a"), _event("b")]))
-        await _until(lambda: (APPLE, "b") in fake.sent)
+        gate, first = await self._hold_first_send(fake, mgr, [_event()])
+        await mgr.notify_matching_subscriptions([_event()])
         assert not first.done()
         gate.set()
-        await asyncio.gather(first, second)
-        assert sorted(fake.sent) == [(FCM, "a"), (FCM, "b"), (APPLE, "a"), (APPLE, "b")]
+        await first
+        assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
 
-    async def test_second_fan_out_sends_when_the_first_one_fails(self, fake):
-        """A subscriber skipped because "already being sent" would lose the alert here."""
-        gate = fake.hold(FCM)
+    async def test_failed_send_is_repeated_when_a_broadcast_came_meanwhile(self, fake):
         fake.errors[FCM] = [ConnectionError("boom")]
         mgr = _manager([_sub(FCM)])
-        first = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
-        await _until(fake.started[FCM].is_set)
-        second = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
-        await asyncio.sleep(0.05)
+        gate, first = await self._hold_first_send(fake, mgr, [_event()])
+        await mgr.notify_matching_subscriptions([_event()])
         gate.set()
-        await asyncio.gather(first, second)
+        await first
+        assert len(fake.calls) == 2
         assert fake.sent == [(FCM, "live-1")]
 
-    async def test_older_fan_out_does_not_forget_what_a_newer_one_sent(self, fake):
-        """The older one only knows alert "a"; its cleanup must keep the record of "b"."""
-        mgr = _manager([_sub(FCM)])
-        real_list = mgr.db.list_push_subscriptions.side_effect
-        release = asyncio.Event()
+    async def test_many_broadcasts_give_one_follow_up_with_the_newest_state(self, fake):
+        others = [f"https://other.example/{i}" for i in range(5)]
+        mgr = _manager([_sub(FCM)] + [_sub(e) for e in others])
+        gate, first = await self._hold_first_send(fake, mgr, [_growing(1)])
+        peak = 0
+        for towns in range(2, 52):
+            await mgr.notify_matching_subscriptions([_growing(towns)])
+            # Let the idle phones catch up, so that work could pile up for the held one.
+            await _until(lambda n=towns: all(
+                mgr._phones[e].notified.get("a") == f"a:{n}" for e in others))
+            peak = max(peak, len(asyncio.all_tasks()))
+        gate.set()
+        await first
+        bodies = [json.loads(c["data"])["body"] for c in fake.calls
+                  if c["subscription_info"]["endpoint"] == FCM]
+        assert bodies == [pm.format_push_body(_growing(1)), pm.format_push_body(_growing(51))]
+        # This test, the worker, one database read, and at most one task per phone.
+        assert peak <= 3 + 6
+        assert not mgr._tasks and not mgr._queue and not mgr._updates and not mgr._slots
 
-        async def slow_list():
-            rows = await real_list()
-            await release.wait()
-            return rows
-
-        mgr.db.list_push_subscriptions.side_effect = slow_list
-        older = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
-        await asyncio.sleep(0)
-        mgr.db.list_push_subscriptions.side_effect = real_list
-        await mgr.notify_matching_subscriptions([_event("b")])
-        release.set()
-        await older
+    async def test_new_event_reaches_idle_phones_during_a_held_send(self, fake):
+        mgr = _manager([_sub(FCM), _sub(APPLE)])
+        gate, first = await self._hold_first_send(fake, mgr, [_event("a")])
         await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
-        assert sorted(fake.sent) == [(FCM, "a"), (FCM, "b")]
+        await _until(lambda: (APPLE, "b") in fake.sent)
+        assert not first.done() and not [s for s in fake.sent if s[0] == FCM]
+        gate.set()
+        await first
+        assert sorted(fake.sent) == [(FCM, "a"), (FCM, "b"), (APPLE, "a"), (APPLE, "b")]
+
+    @pytest.mark.parametrize("left", [[], [_event("a")]])
+    async def test_nothing_is_sent_for_an_event_that_ended_while_waiting(self, fake, left):
+        mgr = _manager([_sub(FCM), _sub(APPLE)])
+        gate, first = await self._hold_first_send(fake, mgr, [_event("a")])
+        await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
+        await _until(lambda: (APPLE, "b") in fake.sent)  # "b" now waits for FCM only
+        await mgr.notify_matching_subscriptions(left)
+        gate.set()
+        await first
+        assert (FCM, "b") not in fake.sent
+        assert (FCM, "a") in fake.sent
+
+    async def test_new_event_goes_before_updates_of_a_known_event(self, fake):
+        scoped = _sub(APPLE, scope="radius", location=[31.25, 34.79])
+        knows_b = _sub("https://ok.example/1", last_notified={"a": "a:1", "b": "b:1"})
+        mgr = _manager([knows_b, _sub(FCM, last_notified={"a": "a:1"}), scoped])
+        south = _event("b", all_cities=[{"name": "Beer Sheva", "coords": [31.25, 34.79]}])
+        with patch.object(pm, "PUSH_CONCURRENCY", 1):
+            await mgr.notify_matching_subscriptions([_growing(2), south])
+        assert fake.sent == [
+            (FCM, "b"), (APPLE, "b"), (knows_b["endpoint"], "a"), (FCM, "a"),
+        ]
+
+
+class TestDeadHost:
+    async def test_dead_host_leaves_slots_for_other_hosts(self):
+        release, lock = threading.Event(), threading.Lock()
+        dead_running, second_wave, too_many, sent = 0, [], [], []
+        over_limit = threading.Barrier(pm.PUSH_FAILING_HOST_LIMIT + 1)
+
+        def send(subscription_info, **_):
+            nonlocal dead_running
+            endpoint = subscription_info["endpoint"]
+            if "dead" not in endpoint:
+                sent.append(endpoint)
+                return
+            with lock:
+                dead_running += 1
+            try:
+                if release.is_set():
+                    second_wave.append(endpoint)
+                    try:
+                        over_limit.wait(0.1)  # passes only if too many run together
+                        too_many.append(endpoint)
+                    except threading.BrokenBarrierError:
+                        pass
+                assert release.wait(5)
+                raise ConnectionError("timeout")
+            finally:
+                with lock:
+                    dead_running -= 1
+
+        mgr = _manager([_sub(f"https://dead.example/{i}") for i in range(30)]
+                       + [_sub(f"https://ok.example/{i}") for i in range(30)])
+        with patch(WEBPUSH, send):
+            run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
+            try:
+                await _until(lambda: len(sent) == 30)  # all healthy phones, none released
+                assert dead_running == pm.PUSH_HOST_LIMIT < pm.PUSH_CONCURRENCY
+            finally:
+                release.set()
+            await run
+        # After the first failure the host gets few slots.
+        assert len(second_wave) == 30 - pm.PUSH_HOST_LIMIT
+        assert not too_many
+
+
+class TestSubscriberListFallback:
+    @pytest.mark.parametrize("hang", [True, False])
+    async def test_last_good_list_is_used_without_deleted_phones(self, fake, hang, caplog):
+        gone = "https://gone.example/x"
+        mgr = _manager([_sub(FCM), _sub(APPLE), _sub(gone)])
+        mgr.db.verify_push_client = AsyncMock(return_value=True)
+        await mgr.notify_matching_subscriptions([_event("a")])
+        assert await mgr.delete_subscription(gone, "token")
+
+        async def broken_read():
+            if hang:
+                await asyncio.Event().wait()
+            raise RuntimeError("db down")
+
+        mgr.db.list_push_subscriptions.side_effect = broken_read
+        with patch.object(pm, "PUSH_DB_TIMEOUT_SECONDS", 0.01):
+            await asyncio.wait_for(mgr.notify_matching_subscriptions([_event("a"), _event("b")]), 3)
+        assert sorted(s for s in fake.sent if s[1] == "b") == [(FCM, "b"), (APPLE, "b")]
+        assert len(fake.sent) == 5  # "a" three times, "b" twice: nothing repeated
+        assert "PUSH_SUBS_FALLBACK" in caplog.text
+
+    async def test_no_list_at_all_is_logged(self, fake, caplog):
+        mgr = _manager([_sub(FCM)])
+        mgr.db.list_push_subscriptions.side_effect = RuntimeError("db down")
+        await mgr.notify_matching_subscriptions([_event()])
+        assert "PUSH_SUBS_READ_FAIL" in caplog.text
+
+    async def test_changed_location_is_used_by_the_fallback(self, fake):
+        mgr = _manager([_sub(FCM, scope="radius", location=[33.0, 35.5])])
+        await mgr.notify_matching_subscriptions([_event()])
+        mgr.db.verify_push_client = AsyncMock(return_value=True)
+        mgr.db.update_push_location = AsyncMock(return_value=True)
+        assert await mgr.update_location(FCM, 32.08, 34.78, "token") == "ok"
+        mgr.db.list_push_subscriptions.side_effect = RuntimeError("db down")
+        await mgr.notify_matching_subscriptions([_event()])
+        assert fake.sent == [(FCM, "live-1")]
 
 
 class TestLogging:
@@ -308,8 +420,8 @@ class TestBroadcast:
         events = [_event("real"), _event("sim", is_simulation=True)]
         telegram = MagicMock()
 
-        async def run(push_manager):
-            with patch.object(main_module, "build_merged_payloads", AsyncMock(return_value=events)):
+        async def run(push_manager, shown=events):
+            with patch.object(main_module, "build_merged_payloads", AsyncMock(return_value=shown)):
                 await asyncio.wait_for(main_module._broadcast_multi_alert(
                     MagicMock(broadcast=AsyncMock()), EventStore(), None, push_manager, telegram,
                 ), 1)
@@ -330,28 +442,32 @@ class TestBroadcast:
         assert len(main_module._push_tasks) == 1  # strong reference while it runs
 
         release.set()
-        await main_module._drain_push_tasks()
+        await main_module._drain_push_tasks(MagicMock())
         assert finished == ["real"]  # the simulation event was left out
         assert not main_module._push_tasks
 
     async def test_push_failure_is_logged_and_telegram_still_runs(self, broadcast, caplog):
         failing = MagicMock(notify_matching_subscriptions=AsyncMock(side_effect=RuntimeError("db")))
         await broadcast(failing)
-        await main_module._drain_push_tasks()
+        await main_module._drain_push_tasks(failing)
         broadcast.telegram.schedule_notify_events_if_kfar_kama.assert_called_once()
         assert "PUSH_FANOUT_FAIL" in caplog.text
 
-    async def test_shutdown_cancels_a_fan_out_that_does_not_end(self, broadcast):
-        cancelled = asyncio.Event()
+    async def test_manager_is_told_when_no_event_is_left(self, broadcast):
+        manager = MagicMock(notify_matching_subscriptions=AsyncMock())
+        await broadcast(manager, shown=[])
+        await main_module._drain_push_tasks(manager)
+        assert manager.notify_matching_subscriptions.await_args.args[0] == []
 
-        async def stuck(events, active_events):
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                cancelled.set()
-                raise
-
-        await broadcast(MagicMock(notify_matching_subscriptions=stuck))
-        await asyncio.wait_for(main_module._drain_push_tasks(timeout=0.05), 1)
-        assert cancelled.is_set()
-        assert not main_module._push_tasks
+    async def test_shutdown_cancels_a_send_that_does_not_end_and_closes_the_pool(
+        self, broadcast, fake
+    ):
+        gate = fake.hold(FCM)
+        mgr = _manager([_sub(FCM)])
+        await broadcast(mgr)
+        await _until(fake.started[FCM].is_set)
+        await asyncio.wait_for(main_module._drain_push_tasks(mgr, timeout=0.05), 1)
+        assert not gate.is_set()  # shutdown did not wait for the thread
+        assert not main_module._push_tasks and not mgr._tasks
+        with pytest.raises(RuntimeError):
+            mgr._executor.submit(print)

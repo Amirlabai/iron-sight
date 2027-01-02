@@ -175,7 +175,7 @@ async def main():
 
                 await asyncio.sleep(POLL_INTERVAL)
     finally:
-        await _drain_push_tasks()
+        await _drain_push_tasks(push_manager)
         await telegram_notifier.close()
         await ws.stop()
 
@@ -191,17 +191,17 @@ async def _push_fanout(push_manager, events, active_events):
         logger.error(f"PUSH_FANOUT_FAIL: {e}", exc_info=True)
 
 
-async def _drain_push_tasks(timeout=PUSH_DRAIN_SECONDS):
-    """Shutdown: let running fan-outs finish, then cancel what is left."""
-    if not _push_tasks:
-        return
-    _, pending = await asyncio.wait(set(_push_tasks), timeout=timeout)
-    if pending:
-        logger.warning(f"PUSH_DRAIN_TIMEOUT: cancelling {len(pending)} running push fan-outs")
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-    _push_tasks.difference_update(t for t in set(_push_tasks) if t.done())
+async def _drain_push_tasks(push_manager, timeout=PUSH_DRAIN_SECONDS):
+    """Shutdown: let running sends finish, cancel what is left, then close the push threads."""
+    if _push_tasks:
+        _, pending = await asyncio.wait(set(_push_tasks), timeout=timeout)
+        if pending:
+            logger.warning("PUSH_DRAIN_TIMEOUT: cancelling the remaining pushes")
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        _push_tasks.difference_update({t for t in _push_tasks if t.done()})
+    push_manager.close()
 
 
 async def _broadcast_multi_alert(ws, store, engine, push_manager=None, telegram_notifier=None):
@@ -226,8 +226,9 @@ async def _broadcast_multi_alert(ws, store, engine, push_manager=None, telegram_
     await ws.broadcast(payload)
 
     push_events = [e for e in events_list if not e.get("is_simulation")]
-    if push_manager and push_events:
+    if push_manager:
         # In the background: polling for new alerts must not wait for the phones.
+        # Also with no events left, so that a waiting push for an ended event is dropped.
         task = asyncio.create_task(_push_fanout(push_manager, push_events, store.active_events))
         _push_tasks.add(task)
         task.add_done_callback(_push_tasks.discard)
