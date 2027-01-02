@@ -36,7 +36,7 @@ import { consumeWsReconnectDelayMs, resetWsFailStreak } from '../utils/wsReconne
 import { lruAdd, clearLruSet } from '../utils/lruSet';
 import { sortEventsByLatestFirst } from '../utils/formatters';
 import { useLiveFeed } from '../hooks/useLiveFeed';
-import { feedClosed, feedOpened, receiveAlertList, receiveHealth } from '../utils/liveFeed';
+import { SOCKET_SILENCE_MS, feedClosed, feedHealth, feedOpened } from '../utils/liveFeed';
 
 const MAX_ORIGIN_AUTO_PAGES = 8;
 
@@ -204,6 +204,8 @@ export function TacticalProvider({ children }) {
 
   useEffect(() => {
     let disposed = false;
+    let silenceTimer = null;
+    let lastMessageAt = 0;
 
     const scheduleReconnect = () => {
       if (disposed || wsReconnectTimerRef.current) return;
@@ -217,9 +219,9 @@ export function TacticalProvider({ children }) {
       }, delayMs);
     };
 
-    /** Replace the live list with the server's list; no-op when it did not change. */
+    /** Replace the live list with the server's list. Empty to empty is no change. */
     const applyLiveEvents = (events) => {
-      if (events === liveEventsRef.current) return;
+      if (events.length === 0 && liveEventsRef.current.length === 0) return;
       liveEventsRef.current = events;
       setLiveEvents(events);
       // An emptied list must not move the map away from an open archive event.
@@ -236,6 +238,39 @@ export function TacticalProvider({ children }) {
         }
         return newConfig;
       });
+    };
+
+    const handleSocketGone = () => {
+      clearTimeout(silenceTimer);
+      wsConnectingRef.current = false;
+      ws.current = null;
+      setIsConnected(false);
+      updateFeed(feedClosed(feedRef.current));
+      scheduleReconnect();
+    };
+
+    /** After a network change `onclose` may never fire, so a silent socket is dropped here. */
+    const dropSilentSocket = () => {
+      const socket = ws.current;
+      if (disposed || socket?.readyState !== WebSocket.OPEN) return;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      socket.close();
+      handleSocketGone();
+    };
+
+    const noteSocketActivity = () => {
+      lastMessageAt = Date.now();
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(dropSilentSocket, SOCKET_SILENCE_MS);
+    };
+
+    /** Timers freeze while a phone sleeps: check now, and do not wait out a pending reconnect. */
+    const onWake = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastMessageAt > SOCKET_SILENCE_MS) dropSilentSocket();
+      if (wsReconnectTimerRef.current) openSocket();
     };
 
     const openSocket = () => {
@@ -263,13 +298,15 @@ export function TacticalProvider({ children }) {
       socket.onopen = () => {
         if (disposed) return;
         wsConnectingRef.current = false;
-        resetWsFailStreak();
+        noteSocketActivity();
         setIsConnected(true);
         updateFeed(feedOpened(feedRef.current));
         setLoadingProgress((p) => p + 30);
       };
 
       socket.onmessage = (event) => {
+        if (disposed) return;
+        noteSocketActivity();
         let data;
         try {
           data = JSON.parse(event.data);
@@ -309,10 +346,7 @@ export function TacticalProvider({ children }) {
           setLoadingProgress(100);
           setIsReady(true);
         } else if (data.type === 'multi_alert') {
-          const incoming = sortEventsByLatestFirst(data.events || []);
-          const next = receiveAlertList(feedRef.current, liveEventsRef.current, incoming);
-          updateFeed(next.feed);
-          applyLiveEvents(next.events);
+          applyLiveEvents(sortEventsByLatestFirst(data.events || []));
         } else if (data.type === 'reset') {
           liveEventsRef.current = [];
           setLiveEvents(liveEventsRef.current);
@@ -331,19 +365,15 @@ export function TacticalProvider({ children }) {
             status: data.status,
             source: data.upstream_source || 'OPERATIONAL',
           });
-          const next = receiveHealth(feedRef.current, liveEventsRef.current, data.status, Date.now());
-          updateFeed(next.feed);
-          applyLiveEvents(next.events);
+          // Not on open: a server without a source would get a fast reconnect loop.
+          resetWsFailStreak();
+          updateFeed(feedHealth(feedRef.current, data.status, Date.now()));
         }
       };
 
       socket.onclose = () => {
         if (disposed) return;
-        wsConnectingRef.current = false;
-        if (ws.current === socket) ws.current = null;
-        setIsConnected(false);
-        updateFeed(feedClosed(feedRef.current));
-        scheduleReconnect();
+        handleSocketGone();
       };
 
       socket.onerror = () => {
@@ -352,6 +382,8 @@ export function TacticalProvider({ children }) {
     };
 
     openSocket();
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('online', onWake);
     fetch(`${TACTICAL_API_URL}/api/cities`)
       .then((res) => res.json())
       .then((data) => setRegionalData(data))
@@ -361,6 +393,9 @@ export function TacticalProvider({ children }) {
 
     return () => {
       disposed = true;
+      clearTimeout(silenceTimer);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('online', onWake);
       if (wsReconnectTimerRef.current) {
         clearTimeout(wsReconnectTimerRef.current);
         wsReconnectTimerRef.current = null;

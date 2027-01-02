@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  HEALTH_TIMEOUT_MS,
   createLiveFeed,
   describeFeed,
   isSameFeedStatus,
@@ -22,7 +23,8 @@ export function useLiveFeed() {
     const next = describeFeed(feedRef.current, now);
     setLiveFeed((prev) => (isSameFeedStatus(prev, next) ? prev : next));
     const delayMs = msUntilFeedTimeout(feedRef.current, now);
-    if (delayMs > 0) timerRef.current = setTimeout(check, delayMs);
+    // Clamped: after a large clock correction the delay could pass setTimeout's limit and fire at once.
+    if (delayMs > 0) timerRef.current = setTimeout(check, Math.min(delayMs, HEALTH_TIMEOUT_MS + 1));
   }, []);
 
   const updateFeed = useCallback((feed) => {

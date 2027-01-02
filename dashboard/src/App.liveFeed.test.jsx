@@ -2,6 +2,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
+import { resetWsFailStreak } from './utils/wsReconnect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // jsdom is set up by hand: the jsdom test environment cannot resolve the leaflet icon aliases.
@@ -12,6 +13,7 @@ await vi.hoisted(async () => {
   [
     'document', 'navigator', 'localStorage', 'sessionStorage', 'Event', 'Node', 'Element',
     'HTMLElement', 'SVGElement', 'MutationObserver', 'getComputedStyle',
+    'requestAnimationFrame', 'cancelAnimationFrame',
   ].forEach((name) => {
     Object.defineProperty(globalThis, name, { value: window[name], configurable: true, writable: true });
   });
@@ -68,11 +70,14 @@ beforeEach(async () => {
   globalThis.React = React; // vitest compiles JSX to React.createElement
   globalThis.__APP_VERSION__ = 'test';
   sockets.length = 0;
+  resetWsFailStreak();
+  sessionStorage.clear();
   localStorage.setItem('iron_sight_prefs_ui', JSON.stringify({ wizardDismissed: true }));
   vi.stubGlobal('WebSocket', FakeWebSocket);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ items: [], has_more: false }) })));
   vi.stubGlobal('Audio', class { play() { return Promise.resolve(); } pause() {} addEventListener() {} });
+  window.Element.prototype.scrollTo = () => {};
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   const host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
@@ -140,6 +145,127 @@ describe('no live data on screen', () => {
     expectWarning();
     expect(text()).toContain('Sderot');
     expect(counts()).toEqual(['1', '1', '1']);
+    // Real counts are not dimmed.
+    expect(document.querySelector('.value.unknown')).toBeNull();
+    expect(document.querySelector('.stats-card').className).toBe('stats-card');
+  });
+});
+
+describe('history views without live data', () => {
+  const click = (find) => act(async () => {
+    find().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  });
+  const button = (label) => [...document.querySelectorAll('button')]
+    .find((b) => b.textContent.trim() === label);
+  const mode = () => document.querySelector('.version-badge').textContent;
+
+  async function openHistory() {
+    await connect(list(), { type: 'history_sync', data: [{ ...ALERT, id: 'h1' }], has_more: false }, health());
+    await click(() => button('HISTORY'));
+    await wait(1_000);
+  }
+
+  it('shows the warning in archive view', async () => {
+    await openHistory();
+    await click(() => document.querySelector('.history-card-header'));
+    expect(mode()).toBe('ARCHIVE');
+    expect(banner()).toBeNull();
+    await wait(15_100);
+    expect(mode()).toBe('ARCHIVE');
+    expectWarning();
+  });
+
+  it('shows the warning in timeframe view', async () => {
+    await openHistory();
+    await click(() => button('Last 24H'));
+    expect(mode()).toBe('TIMEFRAME');
+    expect(banner()).toBeNull();
+    await wait(15_100);
+    expect(mode()).toBe('TIMEFRAME');
+    expectWarning();
+  });
+});
+
+describe('silent socket', () => {
+  it('is closed after 45 s and reconnected; the alert stays on screen', async () => {
+    await connect(list(ALERT), health());
+    const first = socket();
+    await wait(44_900);
+    expect(first.readyState).toBe(FakeWebSocket.OPEN);
+    await wait(200);
+    expect(first.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(text()).toContain('Sderot');
+    expectWarning();
+    await wait(3_000);
+    expect(sockets).toHaveLength(2);
+    await connect(list(ALERT), health());
+    expect(banner()).toBeNull();
+  });
+
+  it('is left alone while any message arrives', async () => {
+    await connect(list());
+    for (let i = 0; i < 4; i += 1) {
+      await wait(40_000);
+      await receive({ type: 'history_sync', data: [], has_more: false });
+    }
+    expect(sockets).toHaveLength(1);
+    expect(socket().readyState).toBe(FakeWebSocket.OPEN);
+  });
+
+  it('backs off against a server that never sends health, and resets on health', async () => {
+    const waitForNextSocket = async () => {
+      const count = sockets.length;
+      let seconds = 0;
+      while (sockets.length === count && seconds < 100) {
+        await wait(1_000);
+        seconds += 1;
+      }
+      return seconds;
+    };
+    const silentRound = async () => {
+      await connect(list());
+      await wait(45_000);
+      return waitForNextSocket();
+    };
+    const delays = [];
+    for (let i = 0; i < 6; i += 1) delays.push(await silentRound());
+    expect(delays).toEqual([3, 3, 3, 6, 12, 24]);
+
+    await connect(list(), health());
+    await wait(45_000);
+    expect(await waitForNextSocket()).toBe(3);
+  });
+
+  it('is replaced at once when a phone wakes up', async () => {
+    await connect(list(ALERT), health());
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(sockets).toHaveLength(2);
+    expect(text()).toContain('Sderot');
+    expectWarning();
+  });
+
+  it('a waiting reconnect starts at once when the browser is back online', async () => {
+    await connect(list(), health());
+    await act(async () => socket().drop());
+    expect(sockets).toHaveLength(1);
+    await act(async () => window.dispatchEvent(new Event('online')));
+    expect(sockets).toHaveLength(2);
+    await wait(10_000);
+    expect(sockets).toHaveLength(2);
+  });
+});
+
+describe('device clock', () => {
+  it('a very large correction does not make the timer spin', async () => {
+    await connect(list(), health());
+    vi.setSystemTime(Date.now() - 40 * 86_400_000);
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    const delays = spy.mock.calls.map(([, ms]) => ms);
+    spy.mockRestore();
+    expectWarning();
+    expect(Math.max(...delays)).toBeLessThanOrEqual(15_001);
   });
 });
 
@@ -159,10 +285,17 @@ describe('reconnect', () => {
     expect(text()).toContain('MONITORING AIRSPACE');
   });
 
-  it('keeps the alert and the warning while the server itself has no source', async () => {
+  it('keeps the alert and the warning while a restarted server sends no list', async () => {
     await dropAndReconnect();
-    await connect(list(), health('DEGRADED'));
+    await connect(health('DEGRADED'));
     expect(text()).toContain('Sderot');
+    expectWarning();
+  });
+
+  it('keeps the warning after a list until the first health_status', async () => {
+    await dropAndReconnect();
+    await connect(list());
+    expect(text()).not.toContain('Sderot');
     expectWarning();
   });
 

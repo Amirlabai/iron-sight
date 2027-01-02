@@ -18,9 +18,9 @@ import {
 import { calculateTimeframeMapConfig } from '../../utils/mapGeometry';
 import { ORIGIN_FILTER_OPTIONS } from '../../utils/mapZoomPresets';
 import { agentDebugBurst, agentDebugLog } from '../../utils/agentDebugLog';
-import { FEED_LIVE, FEED_NO_DATA } from '../../utils/liveFeed';
+import { FEED_NO_DATA } from '../../utils/liveFeed';
 import {
-  getEmptyStateLabel, getLastUpdateLabel, getThreatCountLabel, NO_DATA_WARNING,
+  getEmptyStateLabel, getLastUpdateLabel, isThreatCountUnknown, NO_DATA_WARNING,
 } from '../../utils/statusLabels';
 import { useViewportSize } from '../../hooks/useViewportSize';
 import DateRangeFilter from './DateRangeFilter';
@@ -74,7 +74,11 @@ export default function Sidebar() {
   }, [historyFilter]);
 
   const noLiveData = liveFeed.state === FEED_NO_DATA;
-  const threatCount = (count) => getThreatCountLabel(count, liveEvents.length, liveFeed.state);
+  const renderThreatCount = (count) => (
+    isThreatCountUnknown(liveEvents.length, liveFeed.state)
+      ? <span className="value unknown">–</span>
+      : <span className="value">{count}</span>
+  );
 
   const dragControls = useDragControls();
   const sheetY = useMotionValue(0);
@@ -210,12 +214,12 @@ export default function Sidebar() {
         <AnimatePresence mode={isMobile ? 'sync' : 'wait'}>
           {activeTab === 'live' ? (
             <motion.div key="live-tab" initial={isMobile ? false : { opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={isMobile ? undefined : { opacity: 0, x: -20 }} className="live-panel">
-              <div className={`stats-card${liveFeed.state === FEED_LIVE ? '' : ' untrusted'}`}>
+              <div className="stats-card">
                 <div className="card-header"><Navigation2 size={20} /><h2>ACTIVE THREATS</h2></div>
                 <div className="stats-grid">
-                  <div className="stat-item"><span className="label">EVENTS</span><span className="value">{threatCount(liveEvents.length)}</span></div>
-                  <div className="stat-item"><span className="label">CLUSTERS</span><span className="value">{threatCount(totalClusters)}</span></div>
-                  <div className="stat-item"><span className="label">TARGETS</span><span className="value">{threatCount(totalTargets)}</span></div>
+                  <div className="stat-item"><span className="label">EVENTS</span>{renderThreatCount(liveEvents.length)}</div>
+                  <div className="stat-item"><span className="label">CLUSTERS</span>{renderThreatCount(totalClusters)}</div>
+                  <div className="stat-item"><span className="label">TARGETS</span>{renderThreatCount(totalTargets)}</div>
                 </div>
               </div>
               {liveEvents.length === 0 ? (

@@ -8,6 +8,8 @@
  */
 
 export const HEALTH_TIMEOUT_MS = 15_000;
+/** An open socket without a message of any kind for this long is treated as dead. */
+export const SOCKET_SILENCE_MS = 45_000;
 
 export const FEED_LIVE = 'live';
 /** Page just opened, nothing failed yet: neutral, neither a warning nor "all quiet". */
@@ -31,12 +33,10 @@ export function createLiveFeed(now) {
     healthStatus: null,
     /** Arrival time of the newest OPERATIONAL health_status; kept across reconnects. */
     lastUpdateAt: null,
-    listReceived: false,
-    heldClear: false,
   };
 }
 
-const newConnection = { healthAt: null, healthStatus: null, listReceived: false, heldClear: false };
+const newConnection = { healthAt: null, healthStatus: null };
 
 export function feedOpened(feed) {
   return { ...feed, ...newConnection, connected: true };
@@ -46,36 +46,13 @@ export function feedClosed(feed) {
   return { ...feed, ...newConnection, connected: false, dropped: true };
 }
 
-/**
- * The server's list replaces the client's list. Returns the same `events` array
- * when nothing changes.
- *
- * One exception: right after a restart the server has not read the alert source
- * yet, so its first list is empty even during an attack. An empty first list is
- * therefore held until the server reports OPERATIONAL (see receiveHealth).
- */
-export function receiveAlertList(feed, events, incoming) {
-  const isEmpty = incoming.length === 0;
-  const hold = isEmpty && !feed.listReceived && feed.healthStatus !== OPERATIONAL;
+export function feedHealth(feed, status, now) {
   return {
-    feed: { ...feed, listReceived: true, heldClear: hold },
-    events: hold || (isEmpty && events.length === 0) ? events : incoming,
-  };
-}
-
-export function receiveHealth(feed, events, status, now) {
-  const operational = status === OPERATIONAL;
-  const clear = operational && feed.heldClear;
-  return {
-    feed: {
-      ...feed,
-      dropped: false,
-      healthAt: now,
-      healthStatus: status,
-      lastUpdateAt: operational ? now : feed.lastUpdateAt,
-      heldClear: feed.heldClear && !clear,
-    },
-    events: clear && events.length > 0 ? [] : events,
+    ...feed,
+    dropped: false,
+    healthAt: now,
+    healthStatus: status,
+    lastUpdateAt: status === OPERATIONAL ? now : feed.lastUpdateAt,
   };
 }
 

@@ -22,8 +22,8 @@ export function getEmptyStateLabel(feedState) {
 }
 
 /** A zero is shown only when the feed is live; otherwise the count is unknown. */
-export function getThreatCountLabel(count, eventCount, feedState) {
-  return eventCount === 0 && feedState !== FEED_LIVE ? '–' : count;
+export function isThreatCountUnknown(eventCount, feedState) {
+  return eventCount === 0 && feedState !== FEED_LIVE;
 }
 
 export function getLiveStatusPillClass(feedState) {

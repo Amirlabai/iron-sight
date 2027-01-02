@@ -6,7 +6,7 @@ import {
   getLiveStatusPillClass,
   getLiveStatusPillLabel,
   getSandboxStatusPillLabel,
-  getThreatCountLabel,
+  isThreatCountUnknown,
 } from './statusLabels';
 
 describe('statusLabels', () => {
@@ -39,10 +39,10 @@ describe('statusLabels', () => {
   });
 
   it('shows a zero only when the feed is live', () => {
-    expect(getThreatCountLabel(0, 0, 'live')).toBe(0);
-    expect(getThreatCountLabel(0, 0, 'pending')).toBe('–');
-    expect(getThreatCountLabel(0, 0, 'no-data')).toBe('–');
-    expect(getThreatCountLabel(5, 2, 'no-data')).toBe(5);
+    expect(isThreatCountUnknown(0, 'live')).toBe(false);
+    expect(isThreatCountUnknown(0, 'pending')).toBe(true);
+    expect(isThreatCountUnknown(0, 'no-data')).toBe(true);
+    expect(isThreatCountUnknown(2, 'no-data')).toBe(false);
   });
 
   it('shows the last update in Israel time with the date', () => {

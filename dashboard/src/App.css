@@ -495,8 +495,8 @@ html[data-theme='light'] .tab-btn.active {
     font-family: 'JetBrains Mono', monospace;
 }
 
-/* No live data: counters are last known or unknown, never a trustworthy zero. */
-.stats-card.untrusted .stat-item .value {
+/* The dash that replaces a zero without a live feed. Real counts are never dimmed. */
+.stat-item .value.unknown {
     color: var(--text-sub);
     opacity: 0.6;
 }
