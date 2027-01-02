@@ -174,7 +174,7 @@ describe('location that could not be read', () => {
 
   it('should save All alerts and say so when the location is lost at the last step', async () => {
     allowNotifications();
-    savePrefs({ geoPermission: 'granted', scope: 'radius', radiusKm: 10 });
+    savePrefs({ notifyPermission: 'granted', geoPermission: 'granted', scope: 'radius', radiusKm: 10 });
     geo.result = 2;
     await render('wizard');
     await click('Not now');
@@ -349,6 +349,8 @@ describe('iPhone without notification support', () => {
 
   it('should show the Home Screen instruction in the wizard', async () => {
     await render('wizard');
+    expect(host.textContent).toContain('iOS 16.4 or later');
+    expect(host.textContent).toContain('Open this page in Safari');
     expect(host.textContent).toContain('Add to Home Screen');
     expect(byText('Enable notifications')).toBeUndefined();
     await click('Continue without notifications');
