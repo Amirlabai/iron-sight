@@ -13,7 +13,6 @@ import {
   roundCoordKey,
   motionSpeedMps,
   visibleMetersPerSecond,
-  metersPerPixel,
   MISSILE_SPEED_MPS,
   DRONE_SPEED_MPS,
 } from './trajectoryPaths';

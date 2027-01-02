@@ -63,6 +63,12 @@ The frontend for **Iron Sight** is a high-performance, mobile-hardened React app
    ```bash
    npm run dev
    ```
+4. **Run the Checks** (the same ones `.github/workflows/ci.yml` runs):
+   ```bash
+   npm test
+   npm run lint
+   ```
+   `eslint.config.js` ends with a baseline: existing findings that are warnings in the listed files only. Delete a file's entry when that file is fixed.
 
 ---
 **Status**: **DEPLOYED** | See root `version.json` for release tag.

@@ -64,7 +64,7 @@ function TacticalDashboard() {
   const {
     isReady, loadingProgress, liveEvents, viewMode,
     isConnected, isMuted, setIsMuted, tacticalHealth,
-    returnToLive, setViewMode,
+    returnToLive,
     isSidebarExpanded,
     setIsSidebarExpanded,
     alertPrefs,

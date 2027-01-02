@@ -128,7 +128,7 @@
 |----|--------|----------|---------|-----|
 | `return-live-dual` | `[ ]` | `App.jsx` | 🔵 Two RETURN TO LIVE paths (OK if never both visible) | Verify CSS; document intent |
 | `breakpoint-1024-768` | `[ ]` | `constants.js`, `layout.css` | 🔵 1024 vs 768 split | Single shared mobile token JS + CSS |
-| `dead-dep-pikud` | `[ ]` | `package.json:L17` | 🔵 `pikud-haoref-api` not imported in `src/` | Remove unused dependency |
+| `dead-dep-pikud` | `[x]` | `package.json:L17` | 🔵 `pikud-haoref-api` not imported in `src/` | Remove unused dependency |
 | `strictmode-dev-noise` | `[ ]` | `main.jsx:L7-9` | 🔵 `StrictMode` doubles WS/effects in dev — looks like flicker | Document; ignore in prod or drop in dev |
 
 ---
