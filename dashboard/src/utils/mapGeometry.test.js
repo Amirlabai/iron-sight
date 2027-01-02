@@ -8,6 +8,7 @@ import {
   calculateTimeframeMapConfig,
   getFitPadding,
 } from './mapGeometry.js';
+import { resolveMapConfig } from './mapZoomPresets.js';
 import {
   ISRAEL_CENTER,
   MOBILE_LAYOUT_BREAKPOINT,
@@ -82,6 +83,27 @@ describe('getEventTargetPoints', () => {
       ],
     };
     expect(getEventTargetPoints(event).length).toBe(1);
+  });
+
+  it('should skip coordinates that are not numbers and keep the others', () => {
+    const event = {
+      clusters: [null, { hull: [['x', 'y'], null, [32, 34]], cities: [null], centroid: [null, 34] }],
+      all_cities: [null, { coords: ['32', '34'] }, { coords: [31.5, 34.6] }],
+    };
+    expect(getEventTargetPoints(event)).toEqual([[32, 34], [31.5, 34.6]]);
+  });
+});
+
+describe('resolveMapConfig with malformed events', () => {
+  const event = { category: 'missiles', all_cities: [{ coords: ['x', 'y'] }] };
+  it.each([
+    ['unreadable towns and path', { trajectories: [{ origin: 'Gaza', origin_coords: ['x', 'y'], target_coords: null }] }],
+    ['unreadable center', { center: [null, 'y'] }],
+    ['fields of the wrong type', { clusters: 7 }],
+  ])('%s: shows Israel', (_, fields) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(resolveMapConfig([{ ...event, ...fields }]).center).toEqual(ISRAEL_CENTER);
+    warn.mockRestore();
   });
 });
 

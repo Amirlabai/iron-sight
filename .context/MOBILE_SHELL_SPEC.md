@@ -100,8 +100,12 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 
 ### No live data strip
 
-- `.no-data-banner` is the last child of `.premium-header`, under the 45px bar: two short lines, full width, visible with the sheet collapsed or open and in archive/timeframe.
+- `.no-data-banner` is in `.premium-header`, under the 45px bar: two short lines, full width, visible with the sheet collapsed or open and in archive/timeframe.
 - It pushes the clock and the map down and does not cover the map. The bottom edge stays free.
+
+### Part of the app stopped
+
+- `PartsStoppedBanner` (same look, with a RELOAD button) is the last child of `.premium-header`, under the no live data strip if both show. The header grows and the clock moves down with it. Nothing is added at the bottom edge, so the live alert line stays free.
 
 ### Desktop header (≥1025px)
 

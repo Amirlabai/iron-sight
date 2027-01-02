@@ -7,6 +7,8 @@ import './components/AccessibilityToolbar.css';
 import { initThemeFromStorage } from './hooks/useThemeMode';
 import { initHighContrastFromStorage } from './hooks/useHighContrast';
 import App from './App.jsx';
+import ErrorBoundary from './components/ErrorBoundary/ErrorBoundary';
+import { AppStoppedScreen } from './components/ErrorBoundary/ErrorNotices';
 
 initThemeFromStorage();
 initHighContrastFromStorage();
@@ -30,8 +32,10 @@ registerSW({
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <HelmetProvider>
-      <App />
-    </HelmetProvider>
+    <ErrorBoundary name="app" fallback={<AppStoppedScreen />}>
+      <HelmetProvider>
+        <App />
+      </HelmetProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

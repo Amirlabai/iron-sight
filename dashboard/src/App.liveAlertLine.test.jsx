@@ -218,7 +218,7 @@ describe('windows that cover the map', () => {
   it('an open wizard steps aside for an alert and comes back at the same step', async () => {
     await openPage({ firstVisit: true });
     await connect(list(), HISTORY, health());
-    await click(button('Not now'));
+    await click(button('Continue without notifications')); // jsdom has no Notification
     expect(wizard().textContent).toContain('Your location');
     await receive(list(ALERT));
     expect(wizard()).toBeNull();

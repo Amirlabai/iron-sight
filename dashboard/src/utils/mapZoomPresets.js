@@ -28,5 +28,12 @@ export function getEventOrigin(event) {
  * @param {{ mapZoomLevels?: Record<string, number> }} prefs
  */
 export function resolveMapConfig(events, { mapZoomLevels } = {}) {
-  return calculateBestMapConfig(events, mergeMapZoomLevels(mapZoomLevels));
+  const levels = mergeMapZoomLevels(mapZoomLevels);
+  try {
+    return calculateBestMapConfig(events, levels);
+  } catch (err) {
+    // Framing is never worth an alert: this runs where an error would stop the whole app.
+    console.warn('Map framing failed, showing all of Israel:', err);
+    return calculateBestMapConfig([], levels);
+  }
 }
