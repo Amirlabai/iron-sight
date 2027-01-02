@@ -42,7 +42,7 @@
 
 ### Prerequisites
 - Python 3.12+
-- Node.js 18+
+- Node.js 20.19+ or 22.12+ (CI uses Node 22)
 - MongoDB Atlas Connection String
 
 ### 1. Backend Setup
