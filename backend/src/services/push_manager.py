@@ -9,7 +9,6 @@ import traceback
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import NamedTuple
-from urllib.parse import urlparse
 
 from pywebpush import webpush, WebPushException
 
@@ -36,11 +35,15 @@ PUSH_TIMEOUT_SECONDS = 10  # limit for the connection and for each wait for data
 PUSH_SEND_LIMIT_SECONDS = 12  # limit for the whole send
 PUSH_HEADERS = {"Urgency": "high"}  # wake a phone that is in battery saving
 PUSH_CONCURRENCY = 10
-# One push host never holds all slots. A host gets few until it answers a send, and again
-# after a timeout or a refused connection.
+# One push host never holds all slots. A host is proven while its last send got an answer.
+# The others get few slots, also together. Some of these are kept for them even when proven
+# hosts have work: a real host must be able to prove itself again after a timeout.
 PUSH_HOST_LIMIT = 8
 PUSH_UNPROVEN_HOST_LIMIT = 2
+PUSH_UNPROVEN_TOTAL_LIMIT = 4
+PUSH_UNPROVEN_RESERVED = 2
 PUSH_STUCK_LIMIT = 2  # this many given-up sends still running: no new send to the host
+PUSH_STUCK_TOTAL_LIMIT = 50  # from here on, only hosts that answered before get sends
 PUSH_DB_TIMEOUT_SECONDS = 5
 PUSH_FIRST_READ_TIMEOUT_SECONDS = 30  # no list to fall back to yet
 PUSH_FIRST_READ_RETRY_SECONDS = 3
@@ -60,19 +63,15 @@ def _send_webpush_sync(subscription_info, payload):
     )
 
 
-def _is_push_endpoint(endpoint):
-    try:
-        return endpoint.startswith("https://") and bool(urlparse(endpoint).hostname)
-    except (AttributeError, TypeError, ValueError):
-        return False
+# Strict, so that every URL parser finds the same host: no user name, no other port, and no
+# spaces, backslashes or control characters. Browsers give endpoints in this form.
+_ENDPOINT_RE = re.compile(r"https://([A-Za-z0-9][A-Za-z0-9.\-]*)(?::443)?(?:[/?#][!-\[\]-~]*)?")
 
 
-def _push_host(sub):
-    """Host name for logs. The full endpoint is a secret URL."""
-    try:
-        return urlparse(sub["endpoint"]).hostname or "unknown"
-    except Exception:
-        return "unknown"
+def _endpoint_host(endpoint):
+    """Host that a send to this endpoint connects to, or None if the endpoint is not valid."""
+    match = _ENDPOINT_RE.fullmatch(endpoint) if isinstance(endpoint, str) else None
+    return match.group(1).lower() if match else None
 
 
 def _describe_error(ex):
@@ -144,6 +143,7 @@ class _Message(NamedTuple):
 class _Phone:
     """One subscriber and what this process knows about it."""
     sub: dict
+    host: str  # also for logs: the full endpoint is a secret URL
     notified: dict = field(default_factory=dict)  # newer than last_notified in `sub`
     tried: dict = field(default_factory=dict)  # event key -> broadcast number of the last send
     served: int = 0  # turn number of the last send; the longest-waiting phone goes first
@@ -177,6 +177,8 @@ class PushManager:
         self._queue, self._updates = {}, {}
         self._slots = Counter()  # host -> sends running
         self._proven_hosts = set()  # hosts that answered their last send
+        self._answered_hosts = set()  # hosts that answered at least once
+        self._pick_largest = False
         self._stuck = Counter()  # host -> given-up sends whose thread still runs
         self._stuck_logged = set()
         self._closed = False
@@ -198,7 +200,7 @@ class PushManager:
         sub = body.get("subscription") or {}
         endpoint = sub.get("endpoint")
         keys = sub.get("keys") or {}
-        if not _is_push_endpoint(endpoint) or not keys.get("p256dh") or not keys.get("auth"):
+        if not _endpoint_host(endpoint) or not keys.get("p256dh") or not keys.get("auth"):
             return False, "Invalid subscription", None
 
         scope = body.get("scope", "all")
@@ -257,7 +259,7 @@ class PushManager:
 
     def _remember(self, endpoint, fields):
         """Keep the in-memory list current, in case the next database read fails."""
-        phone = self._phones.setdefault(endpoint, _Phone(sub={}))
+        phone = self._phones.setdefault(endpoint, _Phone({}, _endpoint_host(endpoint)))
         phone.sub = {**phone.sub, **fields}
         self._forgotten.discard(endpoint)
 
@@ -285,6 +287,8 @@ class PushManager:
         def finish(error):
             if done.cancelled():
                 self._stuck[host] -= 1
+                if not self._stuck[host]:
+                    del self._stuck[host]
                 self._wake.set()
             else:
                 done.set_result(error)
@@ -397,7 +401,7 @@ class PushManager:
                     self._start_send(phone, message)
                 except Exception as ex:
                     self._stats["failed"] += 1
-                    logger.warning(f"PUSH_SUB_FAIL: host={_push_host(phone.sub)} {_describe_error(ex)}")
+                    logger.warning(f"PUSH_SUB_FAIL: host={phone.host} {_describe_error(ex)}")
         finally:
             for task in self._tasks:
                 task.cancel()
@@ -466,11 +470,12 @@ class PushManager:
         for sub in rows:
             try:
                 endpoint = sub["endpoint"]
-                if not isinstance(endpoint, str) or not endpoint:
+                host = _endpoint_host(endpoint)
+                if host is None:
                     raise ValueError("bad endpoint")
                 if endpoint in self._forgotten:
                     continue
-                phone = phones[endpoint] = self._phones.get(endpoint) or _Phone(sub=sub)
+                phone = phones[endpoint] = self._phones.get(endpoint) or _Phone(sub, host)
                 phone.sub = sub
             except Exception:
                 skipped += 1
@@ -479,45 +484,85 @@ class PushManager:
             logger.warning(f"PUSH_SUB_SKIPPED: {skipped} malformed subscription rows")
         self._phones = phones
         self._loaded = True
+        hosts = {phone.host for phone in phones.values()}
+        self._proven_hosts &= hosts
+        self._answered_hosts &= hosts
 
     def _unqueue(self, phone):
-        host, endpoint = _push_host(phone.sub), phone.sub.get("endpoint")
+        endpoint = phone.sub.get("endpoint")
         for queue in (self._queue, self._updates):
-            waiting = queue.get(host)
+            waiting = queue.get(phone.host)
             if waiting and waiting.pop(endpoint, None) and not waiting:
-                del queue[host]
+                del queue[phone.host]
 
     def _enqueue(self, queue, phone):
         """A busy phone is not queued: it is queued again when its send ends."""
         if phone.busy or not self._messages:
             return
         self._unqueue(phone)
-        queue.setdefault(_push_host(phone.sub), {})[phone.sub["endpoint"]] = phone
+        queue.setdefault(phone.host, {})[phone.sub["endpoint"]] = phone
 
     def _next_phone(self):
         """(phone, True if it waited for an update), or (None, False) if none may send now."""
-        if self._slots.total() < PUSH_CONCURRENCY:
-            for queue in (self._queue, self._updates):
-                for host in queue:
-                    stuck = self._stuck[host]
-                    if stuck >= PUSH_STUCK_LIMIT:
-                        if host not in self._stuck_logged:
-                            self._stuck_logged.add(host)
-                            logger.warning(
-                                f"PUSH_HOST_STUCK: host={host} has {stuck} sends that do not end, "
-                                f"no new sends to it until they do"
-                            )
-                        continue
-                    proven = host in self._proven_hosts
-                    limit = PUSH_HOST_LIMIT if proven else PUSH_UNPROVEN_HOST_LIMIT
-                    if self._slots[host] + stuck >= limit:
-                        continue
+        if self._slots.total() >= PUSH_CONCURRENCY:
+            return None, False
+        unproven = sum(n for host, n in self._slots.items() if host not in self._proven_hosts)
+        if unproven < PUSH_UNPROVEN_RESERVED:
+            order = (False, True)
+        elif unproven < PUSH_UNPROVEN_TOTAL_LIMIT:
+            order = (True, False)
+        else:
+            order = (True,)
+        for queue in (self._queue, self._updates):
+            for proven in order:
+                host = self._pick_host(queue, proven)
+                if host is not None:
                     waiting = queue.pop(host)
                     phone = waiting.pop(next(iter(waiting)))
                     if waiting:
                         queue[host] = waiting  # to the end: hosts take turns
                     return phone, queue is self._updates
         return None, False
+
+    def _pick_host(self, queue, proven):
+        allowed = (
+            host for host in queue
+            if (host in self._proven_hosts) == proven and self._may_send(host, proven)
+        )
+        if proven:
+            return next(allowed, None)
+        # Every second pick is the host with the most phones waiting: many small hosts that
+        # do not answer must not keep a large one from its first send.
+        self._pick_largest = not self._pick_largest
+        if self._pick_largest:
+            return max(allowed, key=lambda host: len(queue[host]), default=None)
+        return next(allowed, None)
+
+    def _may_send(self, host, proven):
+        stuck = self._stuck.get(host, 0)
+        if stuck >= PUSH_STUCK_LIMIT:
+            self._log_stuck_once(
+                host, f"PUSH_HOST_STUCK: host={host} has {stuck} sends that do not end, "
+                "no new sends to it until they do")
+            return False
+        if (stuck or host not in self._answered_hosts) \
+                and self._stuck.total() >= PUSH_STUCK_TOTAL_LIMIT:
+            self._log_stuck_once(
+                None, f"PUSH_STUCK_LIMIT: {self._stuck.total()} sends do not end, "
+                "new sends only to hosts that answered before")
+            return False
+        limit = PUSH_HOST_LIMIT if proven else PUSH_UNPROVEN_HOST_LIMIT
+        return self._slots.get(host, 0) + stuck < limit
+
+    def _log_stuck_once(self, key, text):
+        """Once per burst for each key."""
+        if key not in self._stuck_logged:
+            self._stuck_logged.add(key)
+            logger.warning(text)
+
+    def _host_answered(self, host):
+        self._proven_hosts.add(host)
+        self._answered_hosts.add(host)
 
     def _choose_message(self, phone):
         """
@@ -540,7 +585,7 @@ class PushManager:
             except Exception as ex:
                 phone.tried[message.key] = self._broadcast_no
                 self._stats["failed"] += 1
-                logger.warning(f"PUSH_SUB_FAIL: host={_push_host(sub)} {_describe_error(ex)}")
+                logger.warning(f"PUSH_SUB_FAIL: host={phone.host} {_describe_error(ex)}")
                 continue
             known = any(mid in last or m.get("restored") for mid, m in message.members.items())
             rank = (known, tried)
@@ -555,12 +600,12 @@ class PushManager:
         keys = {m.key for m in self._messages}
         phone.tried = {k: n for k, n in phone.tried.items() if k in keys}
         phone.tried[message.key] = self._broadcast_no
-        host = _push_host(phone.sub)
-        self._slots[host] += 1
-        self._spawn(self._send_to_phone(phone, message, host))
+        self._slots[phone.host] += 1
+        self._spawn(self._send_to_phone(phone, message))
 
-    async def _send_to_phone(self, phone, message, host):
+    async def _send_to_phone(self, phone, message):
         """Send one message, then give the phone back to the queue. Errors stay inside."""
+        host = phone.host
         try:
             try:
                 await self._send_one(
@@ -571,23 +616,23 @@ class PushManager:
                 if not self._slots[host]:
                     del self._slots[host]
                 self._wake.set()
-            self._proven_hosts.add(host)
+            self._host_answered(host)
             self._stats["sent"] += 1
             last = phone.last
             for m in message.members.values():
                 last[m.get("id", "")] = build_alert_notify_key(m)
             phone.notified = _prune_last_notified(last, self._latest_ids)
-            await self._save_last_notified(phone.sub, phone.notified)
+            await self._save_last_notified(phone, phone.notified)
         except Exception as ex:
             response = getattr(ex, "response", None)
             if response is not None:
-                self._proven_hosts.add(host)
+                self._host_answered(host)
             elif isinstance(ex, OSError):  # a timeout, or any network error of requests
                 self._proven_hosts.discard(host)
             if isinstance(ex, WebPushException) and response is not None \
                     and response.status_code in (404, 410):
                 self._stats["removed"] += 1
-                await self._remove_expired(phone.sub)
+                await self._remove_expired(phone)
                 return
             self._stats["failed"] += 1
             logger.warning(f"PUSH_SEND_FAIL: host={host} {_describe_error(ex)}")
@@ -596,22 +641,22 @@ class PushManager:
             if self._phones.get(phone.sub["endpoint"]) is phone:
                 self._enqueue(self._queue, phone)
 
-    async def _remove_expired(self, sub):
+    async def _remove_expired(self, phone):
         try:
             await asyncio.wait_for(
-                self.db.delete_push_subscription(sub["endpoint"]), PUSH_DB_TIMEOUT_SECONDS
+                self.db.delete_push_subscription(phone.sub["endpoint"]), PUSH_DB_TIMEOUT_SECONDS
             )
-            logger.info(f"PUSH_SUB_EXPIRED: removed host={_push_host(sub)}")
+            logger.info(f"PUSH_SUB_EXPIRED: removed host={phone.host}")
         except Exception as ex:
-            logger.warning(f"PUSH_SUB_REMOVE_FAIL: host={_push_host(sub)} {_describe_error(ex)}")
+            logger.warning(f"PUSH_SUB_REMOVE_FAIL: host={phone.host} {_describe_error(ex)}")
         finally:
-            self._forget(sub["endpoint"])
+            self._forget(phone.sub["endpoint"])
 
-    async def _save_last_notified(self, sub, last):
+    async def _save_last_notified(self, phone, last):
         """The push is already out: a failed write is logged, and memory keeps the record."""
         try:
             await asyncio.wait_for(
-                self.db.set_last_notified(sub["endpoint"], last), PUSH_DB_TIMEOUT_SECONDS
+                self.db.set_last_notified(phone.sub["endpoint"], last), PUSH_DB_TIMEOUT_SECONDS
             )
         except Exception as ex:
-            logger.warning(f"PUSH_STATE_SAVE_FAIL: host={_push_host(sub)} {_describe_error(ex)}")
+            logger.warning(f"PUSH_STATE_SAVE_FAIL: host={phone.host} {_describe_error(ex)}")
