@@ -244,8 +244,8 @@ html[data-theme='light'] .sidebar {
         --mobile-sheet-peek: 0px;
         --z-mobile-sheet: 2600;
         --z-return-live: 2700;
-        /* Height of the live alert line plus the cookie notice; set by LiveAlertDock.jsx, 0 without an alert */
-        --live-alert-dock-h: 0px;
+        /* Height of the live alert line; set by LiveAlertLine.jsx, 0 without an alert */
+        --live-alert-line-h: 0px;
     }
 
     .sidebar {
@@ -281,7 +281,7 @@ html[data-theme='light'] .sidebar {
         order: 2;
         flex: 1;
         min-height: 0;
-        padding-bottom: var(--live-alert-dock-h);
+        padding-bottom: var(--live-alert-line-h);
     }
 
     .premium-header {
@@ -381,19 +381,19 @@ html[data-theme='light'] .sidebar {
         --dashboard-map-recenter-offset: max(
             180px,
             calc(65px + 48px + 16px + env(safe-area-inset-bottom)),
-            calc(var(--live-alert-dock-h) + 68px)
+            calc(var(--live-alert-line-h) + 68px)
         );
     }
 
     .dashboard-container.sidebar-collapsed {
-        --dashboard-map-recenter-offset: max(12px, env(safe-area-inset-bottom), calc(var(--live-alert-dock-h) + 12px));
+        --dashboard-map-recenter-offset: max(12px, env(safe-area-inset-bottom), calc(var(--live-alert-line-h) + 12px));
     }
 
     .dashboard-container.sidebar-expanded {
         --dashboard-map-recenter-offset: max(
             180px,
             calc(65px + 48px + 16px + env(safe-area-inset-bottom)),
-            calc(var(--live-alert-dock-h) + 68px)
+            calc(var(--live-alert-line-h) + 68px)
         );
     }
 
@@ -404,26 +404,26 @@ html[data-theme='light'] .sidebar {
 
     .dashboard-container.archive .leaflet-bottom.leaflet-right,
     .dashboard-container.timeframe .leaflet-bottom.leaflet-right {
-        margin-bottom: max(129px, calc(77px + 48px + env(safe-area-inset-bottom)), calc(var(--live-alert-dock-h) + 68px));
+        margin-bottom: max(129px, calc(77px + 48px + env(safe-area-inset-bottom)), calc(var(--live-alert-line-h) + 68px));
     }
 
     .dashboard-container.archive.sidebar-expanded .leaflet-bottom.leaflet-right,
     .dashboard-container.timeframe.sidebar-expanded .leaflet-bottom.leaflet-right {
-        margin-bottom: max(68px, calc(48px + 20px + env(safe-area-inset-bottom)), calc(var(--live-alert-dock-h) + 68px));
+        margin-bottom: max(68px, calc(48px + 20px + env(safe-area-inset-bottom)), calc(var(--live-alert-line-h) + 68px));
     }
 
     .dashboard-container.archive .map-recenter-btn,
     .dashboard-container.archive .a11y-toolbar.dashboard-a11y-toolbar,
     .dashboard-container.timeframe .map-recenter-btn,
     .dashboard-container.timeframe .a11y-toolbar.dashboard-a11y-toolbar {
-        --dashboard-map-recenter-offset: max(129px, calc(77px + 48px + env(safe-area-inset-bottom)), calc(var(--live-alert-dock-h) + 68px));
+        --dashboard-map-recenter-offset: max(129px, calc(77px + 48px + env(safe-area-inset-bottom)), calc(var(--live-alert-line-h) + 68px));
     }
 
     .dashboard-container.archive.sidebar-expanded .map-recenter-btn,
     .dashboard-container.archive.sidebar-expanded .a11y-toolbar.dashboard-a11y-toolbar,
     .dashboard-container.timeframe.sidebar-expanded .map-recenter-btn,
     .dashboard-container.timeframe.sidebar-expanded .a11y-toolbar.dashboard-a11y-toolbar {
-        --dashboard-map-recenter-offset: max(68px, calc(48px + 20px + env(safe-area-inset-bottom)), calc(var(--live-alert-dock-h) + 68px));
+        --dashboard-map-recenter-offset: max(68px, calc(48px + 20px + env(safe-area-inset-bottom)), calc(var(--live-alert-line-h) + 68px));
     }
 
     .status-section {
@@ -498,7 +498,7 @@ html[data-theme='light'] .sidebar {
         border-radius: 0;
         box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.45);
         pointer-events: auto;
-        bottom: calc(var(--mobile-sheet-peek, 44px) + max(env(safe-area-inset-bottom), var(--live-alert-dock-h)) + 8px);
+        bottom: calc(var(--mobile-sheet-peek, 44px) + max(env(safe-area-inset-bottom), var(--live-alert-line-h)) + 8px);
         animation: returnLiveFadeIn 0.25s ease-out;
     }
 

@@ -118,7 +118,7 @@ describe('live alert line', () => {
     expect(line()).toBeNull();
     await receive(list(ALERT));
     expect(line().textContent).toContain('GAZA SALVO');
-    expect(line().textContent).toContain('1 town | started 3 min ago');
+    expect(line().textContent).toContain('1 town | 13:57 (3 min ago)');
     await receive(list(ALERT, DRONE));
     expect(line().textContent).toContain('GAZA SALVO + HOSTILE AIRCRAFT INTRUSION');
     expect(line().textContent).toContain('2 alerts | 3 towns');
@@ -132,12 +132,12 @@ describe('live alert line', () => {
     await openPage();
     await connect(list(ALERT), HISTORY, health());
     await wait(4 * 60_000);
-    expect(line().textContent).toContain('started 7 min ago');
+    expect(line().textContent).toContain('13:57 (7 min ago)');
     expect(line().closest('[aria-live], [role="status"], [role="alert"]')).toBeNull();
     // A phone that slept for 10 minutes: right at once, before any timer runs.
     vi.setSystemTime(Date.now() + 10 * 60_000);
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
-    expect(line().textContent).toContain('started 17 min ago');
+    expect(line().textContent).toContain('13:57 (17 min ago)');
   });
 
   it('stays when the data is stale, and says so', async () => {
@@ -151,9 +151,10 @@ describe('live alert line', () => {
     expect(line().getAttribute('aria-label')).toContain('Not live');
   });
 
-  it('opens the sheet on the live tab, also from an archive event, and stays visible', async () => {
+  it('a tap leaves the archive view and opens the sheet with the live alert and its counters', async () => {
     await openPage();
-    await connect(list(ALERT), HISTORY, health());
+    const old = { ...ALERT, id: 'h1', clusters: [{ cities: ['A', 'B', 'C', 'D'] }] };
+    await connect(list(ALERT), { ...HISTORY, data: [old] }, health());
     await click(button('HISTORY'));
     await wait(1_000);
     await click(document.querySelector('.history-card-header'));
@@ -163,7 +164,9 @@ describe('live alert line', () => {
     await click(line());
     await wait(1_000);
     expect(sheetOpen()).toBe(true);
+    expect(document.querySelector('.version-badge').textContent).toBe('test');
     expect(document.querySelector('.alerts-list').textContent).toContain('Sderot');
+    expect([...document.querySelectorAll('.stat-item .value')].map((e) => e.textContent)).toEqual(['1', '1', '1']);
     expect(line()).not.toBeNull();
   });
 
@@ -174,6 +177,17 @@ describe('live alert line', () => {
   });
 });
 
+describe('simulation', () => {
+  it('is marked on the line, a real alert next to it is not', async () => {
+    await openPage();
+    await connect(list({ ...ALERT, is_simulation: true }), HISTORY, health());
+    expect(line().querySelector('.live-alert-line__title').textContent).toBe('GAZA SALVO (SIMULATION EXERCISE)');
+    await receive(list({ ...ALERT, is_simulation: true }, DRONE));
+    expect(line().querySelector('.live-alert-line__title').textContent)
+      .toBe('HOSTILE AIRCRAFT INTRUSION + GAZA SALVO (SIMULATION EXERCISE)');
+  });
+});
+
 describe('windows that cover the map', () => {
   it('the wizard is not opened during an alert and opens after it', async () => {
     await openPage({ firstVisit: true });
@@ -181,10 +195,35 @@ describe('windows that cover the map', () => {
     await wait(5_000);
     expect(document.querySelector('.alert-prefs-modal')).toBeNull();
     expect(line()).not.toBeNull();
-    // The cookie notice is still there, under the line.
-    expect(line().nextElementSibling.className).toBe('cookie-notice');
     await receive(list());
     expect(wizard()).not.toBeNull();
+  });
+
+  it('the cookie notice waits for the end of the alert on a phone, not on desktop', async () => {
+    const notice = () => document.querySelector('.cookie-notice');
+    await openPage({ firstVisit: true });
+    await connect(list(ALERT), HISTORY, health());
+    expect(notice()).toBeNull();
+    await receive(list());
+    expect(notice()).not.toBeNull();
+    await receive(list(ALERT));
+    expect(notice()).toBeNull();
+    expect(localStorage.getItem('iron-sight-cookie-consent')).toBeNull();
+    await act(async () => root.unmount());
+
+    await openPage({ firstVisit: true, phone: false });
+    await connect(list(ALERT), HISTORY, health());
+    expect(notice()).not.toBeNull();
+  });
+
+  it('the wizard does not cover an open sheet when the alert ends', async () => {
+    await openPage({ firstVisit: true });
+    await connect(list(ALERT), HISTORY, health());
+    await click(line());
+    await receive(list());
+    await wait(1_000);
+    expect(sheetOpen()).toBe(true);
+    expect(wizard()).toBeNull();
   });
 
   it('an open wizard steps aside for an alert and comes back at the same step', async () => {
@@ -227,6 +266,9 @@ describe('windows that cover the map', () => {
     await click(line());
     expect(sheetOpen()).toBe(true);
     expect(panelShown()).toBe(false);
+    // Escape must not close settings that nobody can see.
+    await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(panel()).not.toBeNull();
     await openSettings();
     expect(panelShown()).toBe(true);
     expect(panel().querySelector('.alert-prefs-panel__zoom-input').value).toBe('11');

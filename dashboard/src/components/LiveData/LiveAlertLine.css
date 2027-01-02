@@ -1,24 +1,16 @@
-/* Above the sheet, the setup windows and the map controls: nothing may cover the line. */
-.live-alert-dock {
+/* Above the sheet, the settings and the map controls: nothing may cover the line. */
+.live-alert-line {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: var(--z-cookie-notice);
-}
-
-/* The dock places the notice, so the line can sit on top of it at any text height. */
-.live-alert-dock .cookie-notice {
-    position: static;
-}
-
-.live-alert-line {
     display: flex;
     align-items: center;
     gap: 12px;
     width: 100%;
     min-height: 56px;
-    padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+    padding: 10px max(14px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     background: rgb(20, 20, 22);
     color: var(--text-main);
     border: none;
@@ -26,11 +18,6 @@
     box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.45);
     text-align: left;
     cursor: pointer;
-}
-
-/* No cookie notice under it: keep clear of the home indicator. */
-.live-alert-line:last-child {
-    padding-bottom: max(10px, env(safe-area-inset-bottom));
 }
 
 .live-alert-line > svg {
@@ -80,6 +67,11 @@ html[data-theme='light'] .live-alert-line {
     background: rgb(255, 255, 255);
 }
 
+/* The early warning colour is white. !important: the normal colour is an inline style. */
+html[data-theme='light'] .live-alert-line[data-category='newsFlash'] {
+    --line-color: var(--text-sub) !important;
+}
+
 html[data-theme='light'] .live-alert-line__stale {
     color: #c2410c;
 }
@@ -96,6 +88,6 @@ html[data-high-contrast='true'] .live-alert-line__stale {
 /* Settings that were opened on purpose stay open and end above the line. */
 @media (max-width: 1024px) {
     .alert-prefs-overlay.alert-prefs-panel-overlay {
-        bottom: var(--live-alert-dock-h);
+        bottom: var(--live-alert-line-h);
     }
 }

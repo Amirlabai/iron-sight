@@ -15,7 +15,7 @@ import { useTactical } from './context/TacticalContext';
 import MapViewer from './components/Map/MapViewer';
 import Sidebar from './components/Sidebar/Sidebar';
 import NoLiveDataBanner from './components/LiveData/NoLiveDataBanner';
-import LiveAlertDock from './components/LiveData/LiveAlertDock';
+import LiveAlertLine from './components/LiveData/LiveAlertLine';
 import TacticalClock from './components/Header/TacticalClock';
 import { useMobileLayout } from './hooks/useMobileLayout';
 import { useCookieConsent } from './hooks/useCookieConsent';
@@ -58,6 +58,9 @@ function SplashScreen({ progress }) {
   );
 }
 
+/** Escape on hidden settings must not close them. */
+const ignoreClose = () => {};
+
 function TacticalDashboard() {
   const {
     accepted: cookieAccepted,
@@ -99,7 +102,8 @@ function TacticalDashboard() {
   const iconSize = isMobile ? 18 : 20;
   const statusCompact = isMobile;
 
-  const wizardAllowed = isWizardAllowed(liveEvents);
+  const hasLiveAlertLine = isMobile && liveEvents.length > 0;
+  const wizardAllowed = isWizardAllowed(liveEvents, isMobile && isSidebarExpanded);
 
   React.useEffect(() => {
     if (wizardAllowed && shouldShowAlertWizard(isReady, alertPrefs)) {
@@ -111,6 +115,8 @@ function TacticalDashboard() {
   // until the sheet is closed again.
   const [settingsAside, setSettingsAside] = React.useState(false);
 
+  const settingsHidden = settingsAside && isSidebarExpanded;
+
   const openSettings = () => {
     setSettingsAside(false);
     openPreferencesPanel();
@@ -118,6 +124,8 @@ function TacticalDashboard() {
 
   const openLiveAlerts = () => {
     setSettingsAside(true);
+    // The map and the counters must show the live alert, not an old event.
+    if (viewMode === 'archive' || viewMode === 'timeframe') returnToLive();
     handleTabChange('live');
     setIsSidebarExpanded(true);
   };
@@ -232,7 +240,7 @@ function TacticalDashboard() {
           </button>
         )}
 
-        {/* Hidden, not closed, when an alert starts: it comes back at the same step. */}
+        {/* Hidden, not closed, while it has to wait: it comes back at the same step. */}
         {showWizard && (
           <div hidden={!wizardAllowed}>
             <AlertPreferencesWizard
@@ -246,10 +254,10 @@ function TacticalDashboard() {
         )}
 
         {showPreferencesPanel && (
-          <div hidden={settingsAside && isSidebarExpanded}>
+          <div hidden={settingsHidden}>
             <AlertPreferencesPanel
               prefs={alertPrefs}
-              onClose={closePreferencesPanel}
+              onClose={settingsHidden ? ignoreClose : closePreferencesPanel}
               setPrefs={setPrefs}
               flushPersistPrefs={flushPersistPrefs}
               requestNotificationPermission={requestNotificationPermission}
@@ -290,13 +298,14 @@ function TacticalDashboard() {
       )}
       <AccessibilityToolbar />
 
-      <LiveAlertDock onOpen={openLiveAlerts}>
-        <CookieNotice
-          show={showBanner}
-          onAccept={acceptCookies}
-          onEssentialOnly={dismissCookies}
-        />
-      </LiveAlertDock>
+      {hasLiveAlertLine && <LiveAlertLine onOpen={openLiveAlerts} />}
+
+      {/* On a phone it would take the room of the alert, so it waits. Nothing loads before Accept. */}
+      <CookieNotice
+        show={showBanner && !hasLiveAlertLine}
+        onAccept={acceptCookies}
+        onEssentialOnly={dismissCookies}
+      />
       {cookieAccepted ? <Analytics /> : null}
     </>
   );
