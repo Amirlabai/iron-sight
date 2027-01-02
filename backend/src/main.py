@@ -17,7 +17,7 @@ from src.data.data_manager import LamasDataManager
 from src.core.engine import TrackingEngine
 from src.core.event_store import EventStore
 from src.core.threat_processor import ThreatProcessor
-from src.core.lifecycle import maintain_lifecycle
+from src.core.lifecycle import INACTIVITY_TIMEOUT, maintain_lifecycle
 from src.core.relay_ingest import ingest_relay_batch
 from src.api.ws_manager import WebSocketManager
 from src.services.push_manager import PushManager
@@ -109,7 +109,8 @@ async def main():
     tg_source = None
     if ALERT_SOURCE == "telegram":
         tg_source = TelegramAlertSource(
-            TELEGRAM_ALERT_CHANNEL, poll_seconds=TELEGRAM_POLL_SECONDS, tz=TIMEZONE
+            TELEGRAM_ALERT_CHANNEL, poll_seconds=TELEGRAM_POLL_SECONDS, tz=TIMEZONE,
+            restore_window=INACTIVITY_TIMEOUT,
         )
         logger.info(f"ALERT_SOURCE: telegram channel={TELEGRAM_ALERT_CHANNEL} poll={TELEGRAM_POLL_SECONDS}s")
 

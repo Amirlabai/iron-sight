@@ -62,15 +62,17 @@ def _event_members(event, active_events):
                 "id": mid,
                 "category": event.get("category"),
                 "all_cities": ev["data"].get("all_cities", []),
+                "restored": ev.get("restored", False),
             }
     return members or {event.get("id", ""): event}
 
 
 def _has_news_for(sub, members, last):
     """True if the event is new to this subscriber, or an alert in their scope is new or grew."""
-    if not any(mid in last for mid in members):
+    if not any(mid in last or m.get("restored") for mid, m in members.items()):
         return True
     return any(
+        not m.get("restored") and
         (mid not in last or _notified_count(last[mid]) < len(m.get("all_cities") or []))
         and matches_alert_scope(
             sub.get("location"), m, sub.get("scope", "all"), sub.get("radius_km", 10)

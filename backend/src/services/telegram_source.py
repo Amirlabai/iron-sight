@@ -9,7 +9,9 @@ Israeli IP needed, so it runs inside the Render backend.
 unchanged.
 
 Semantics:
-- Only posts published after startup are served (no history replay).
+- On startup, alerts and clearances of the last `restore_window` seconds are
+  served once with `restored: True`, so a restart does not lose active alerts.
+  With restore_window=0, only posts published after startup are served.
 - Alert posts stay in the batch for ACTIVE_WINDOW seconds; a repeated id with
   the same cities is a no-op in the backend.
 - Clearance posts are served exactly once with `clearedCities`, so
@@ -71,6 +73,9 @@ POST_RE = re.compile(
 DATE_IN_HEADER = re.compile(r"\(\d{1,2}/\d{1,2}/\d{4}\)\s*\d{1,2}:\d{2}")
 # Shelter countdown suffix: "(15 שניות)", "(דקה וחצי)", "(3 דקות)", "(מיידי)".
 COUNTDOWN_SUFFIX = re.compile(r"\s*\((?:[^()]*(?:שני|דק)[^()]*|מיידי)\)\s*$")
+
+# About 20 posts per page; a large barrage has about 60 posts in 20 minutes.
+MAX_RESTORE_PAGES = 15
 
 _ws = lambda s: re.sub(r"\s+", "", s)
 _COMMA_TOKENS = sorted(
@@ -158,7 +163,7 @@ def parse_post(pid, text, posted_at, tz=None):
 
 class TelegramAlertSource:
     def __init__(self, channel, poll_seconds=5.0, active_window=90, max_post_age=300,
-                 stale_after=30, tz=None):
+                 stale_after=30, tz=None, restore_window=0):
         self.channel = channel
         self.poll_seconds = poll_seconds
         self.active_window = active_window
@@ -169,6 +174,8 @@ class TelegramAlertSource:
         self.last_id = None
         self.alerts = {}  # id -> (alert, expires_at)
         self.pending_clearances = []
+        self.restore_window = restore_window
+        self.pending_restored = []
         self.last_fetch = 0.0
         self.last_ok = None
         self.last_error = None
@@ -177,8 +184,8 @@ class TelegramAlertSource:
     def healthy(self):
         return self.last_ok is not None and time.time() - self.last_ok <= self.stale_after
 
-    async def _fetch(self, session, after=None):
-        url = self.url + (f"?after={after}" if after else "")
+    async def _fetch(self, session, after=None, before=None):
+        url = self.url + (f"?after={after}" if after else f"?before={before}" if before else "")
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
             if resp.status != 200:
                 raise aiohttp.ClientResponseError(
@@ -202,8 +209,13 @@ class TelegramAlertSource:
     async def _ingest(self, session, now):
         posts = await self._fetch(session)
         if self.last_id is None:
+            restored = await self._recent_alerts(session, posts) if self.restore_window else []
             self.last_id = posts[-1][0] if posts else 0
-            logger.info(f"TELEGRAM_BASELINE: channel={self.channel} last_post={self.last_id} (history ignored)")
+            self.pending_restored = restored
+            logger.info(
+                f"TELEGRAM_BASELINE: channel={self.channel} last_post={self.last_id} "
+                f"restored_posts={len(restored)}"
+            )
             return
         if posts and posts[0][0] > self.last_id + 1:
             posts = await self._fetch(session, after=self.last_id) + posts  # burst gap
@@ -235,9 +247,27 @@ class TelegramAlertSource:
                 f"cities={len(parsed['cities'])} delay={age:.1f}s"
             )
 
+    async def _recent_alerts(self, session, posts):
+        """Alerts and clearances inside the restore window, oldest first."""
+        cutoff = datetime.now(timezone.utc).timestamp() - self.restore_window
+        by_id = {p[0]: p for p in posts}
+        for _ in range(MAX_RESTORE_PAGES):
+            if not by_id or min(p[2].timestamp() for p in by_id.values()) < cutoff:
+                break
+            older = [p for p in await self._fetch(session, before=min(by_id)) if p[0] not in by_id]
+            if not older:
+                break
+            by_id.update({p[0]: p for p in older})
+        recent = []
+        for pid, text, posted_at in sorted(by_id.values()):
+            parsed = parse_post(pid, text, posted_at, self.tz)
+            if parsed and posted_at.timestamp() >= cutoff:
+                recent.append(dict(parsed, restored=True, postedAt=posted_at.timestamp()))
+        return recent
+
     def _batch(self, now):
         self.alerts = {k: v for k, v in self.alerts.items() if v[1] > now}
-        batch = [a for a, _ in self.alerts.values()] + self.pending_clearances
-        self.pending_clearances = []
+        batch = [a for a, _ in self.alerts.values()] + self.pending_clearances + self.pending_restored
+        self.pending_clearances, self.pending_restored = [], []
         batch.sort(key=lambda a: int(a["id"][3:]))
         return [{k: v for k, v in a.items() if k != "kind"} for a in batch]

@@ -3,8 +3,9 @@
 import logging
 from datetime import datetime
 
-from src.core.lifecycle import end_event
+from src.core.lifecycle import end_event, notify_ended
 from src.utils.config import TIMEZONE
+from src.utils.kfar_kama import is_kfar_kama_city
 from src.utils.text_utils import standardize_name
 
 logger = logging.getLogger("IronSightTerminal")
@@ -25,6 +26,14 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
     changed = False
     active_events = store.active_events
 
+    # Reloaded posts after a start: rebuild the state, but send no notifications.
+    restoring = any(a.get("restored") for a in alerts)
+    live_notifier = telegram_notifier
+    archived = set()
+    if restoring:
+        telegram_notifier = None
+        archived = await db.get_archived_alert_ids([a["id"] for a in alerts if a.get("restored")])
+
     for alert_payload in alerts:
         a_type = str(alert_payload.get("type", ""))
         instructions = str(alert_payload.get("instructions", ""))
@@ -44,8 +53,10 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
 
         if a_type not in ("missiles", "hostileAircraftIntrusion", "terroristInfiltration", "earthQuake", "newsFlash"):
             continue
-        if not alert_id:
+        if not alert_id or alert_id in archived:
             continue
+        restored = bool(alert_payload.get("restored"))
+        seen_at = alert_payload.get("postedAt", now) if restored else now
 
         cities_raw = alert_payload.get("data") or alert_payload.get("cities", [])
         if isinstance(cities_raw, str):
@@ -103,37 +114,47 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
                 a_type,
                 is_simulation,
                 event_time,
-                now,
+                seen_at,
                 processor=processor,
                 has_newsflash_in_batch=allow_strategic,
+                restored=restored,
             )
             logger.info(
                 f"DETECTION_SIGNAL: {alert_id} ({a_type}) - "
                 f"{city_count} cities detected. Active events: {len(store)}"
             )
-            if not is_simulation:
+            if not is_simulation and not restored:
                 master_id = store.get(alert_id, {}).get("master_id", alert_id)
                 persist_data = store.master_data_for_persist(master_id) or analysis
                 await db.log_event(alert_id, a_type, "DETECTED", persist_data)
             changed = True
 
+    if restoring:
+        logger.info(f"ALERTS_RESTORED: {len(store)} alerts reloaded from recent posts")
+        if live_notifier:
+            live_notifier.mark_announced({
+                eid for eid, ev in store.items()
+                if ev["end_time"] is None
+                and ev["category"] != "newsFlash"
+                and any(is_kfar_kama_city(c) for c in ev["data"].get("all_cities", []))
+            })
     return changed
 
 
 async def _handle_clearance(
     store, dm, db, telegram_notifier, now, alert_id, instructions, active_events, cleared_cities=None
 ):
-    target_ended_cities = []
     if cleared_cities:
         # Explicit city list (Telegram source): exact, no area-wide widening.
-        target_ended_cities.extend(cleared_cities)
-    else:
-        for area, cities_dict in dm.areas.items():
-            if area in instructions:
-                target_ended_cities.extend(cities_dict.keys())
-        for city in dm.city_map.keys():
-            if city in instructions:
-                target_ended_cities.append(city)
+        return await _clear_towns(store, db, telegram_notifier, now, cleared_cities)
+
+    target_ended_cities = []
+    for area, cities_dict in dm.areas.items():
+        if area in instructions:
+            target_ended_cities.extend(cities_dict.keys())
+    for city in dm.city_map.keys():
+        if city in instructions:
+            target_ended_cities.append(city)
 
     ended_ids = []
     if target_ended_cities:
@@ -171,6 +192,35 @@ async def _handle_clearance(
         return True
 
     return False
+
+
+async def _clear_towns(store, db, telegram_notifier, now, cleared_cities):
+    """
+    One all-clear is split into several posts by region, and one alert can cover
+    several regions. Each post removes its towns; an alert ends with its last town.
+    """
+    newly = store.clear_towns({standardize_name(c) for c in cleared_cities})
+    for eid, towns in newly.items():
+        ev = store[eid]
+        if not ev["data"]["all_cities"]:
+            await end_event(
+                store, eid, now, db, telegram_notifier,
+                lifecycle_status="cleared",
+                log_message=f"GRANULAR_END_SIGNAL: {eid} ended, all towns cleared.",
+            )
+            continue
+        logger.info(
+            f"PARTIAL_CLEAR: {eid} - {len(towns)} towns cleared, "
+            f"{len(ev['data']['all_cities'])} still active"
+        )
+        if not ev["data"].get("is_simulation"):
+            await db.log_event(eid, ev["category"], "PARTIAL_CLEAR", ev["data"])
+        if any(is_kfar_kama_city(c) for c in towns):
+            await notify_ended(
+                store, eid, dict(ev["data"], all_cities=ev["full_cities"]),
+                ev["category"], telegram_notifier,
+            )
+    return bool(newly)
 
 
 async def _supersede_newsflash(store, analysis, alert_id, is_simulation, db, telegram_notifier, now):

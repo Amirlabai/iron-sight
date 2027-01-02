@@ -53,6 +53,7 @@ class TelegramNotifier:
         self._last_notify_key: dict[str, str] = {}
         self._started_alert_ids: set[str] = set()
         self._terminated_alert_ids: set[str] = set()
+        self._announced_events: list[set[str]] = []  # alert ids covered by one ACTIVE message
         self._session: aiohttp.ClientSession | None = None
         self._tile_session: aiohttp.ClientSession | None = None
         self._pending_tasks: set[asyncio.Task] = set()
@@ -101,7 +102,22 @@ class TelegramNotifier:
     def _is_stale_active_event(self, event) -> bool:
         """True when END already ran while a scheduled notify was still queued."""
         track_ids = event_track_ids(event)
-        return bool(track_ids.intersection(self._terminated_alert_ids))
+        # A new alert can join an event that also has an already cleared alert.
+        return track_ids.issubset(self._terminated_alert_ids)
+
+    def mark_announced(self, track_ids):
+        """These alerts belong to one announced event: no second ACTIVE, one ENDED."""
+        if not track_ids:
+            return
+        self._started_alert_ids.update(track_ids)
+        joined = set(track_ids)
+        rest = []
+        for group in self._announced_events:
+            if group & joined:
+                joined |= group
+            elif group & self._started_alert_ids:
+                rest.append(group)
+        self._announced_events = rest + [joined]
 
     def schedule_notify_events_if_kfar_kama(self, events_list):
         """Non-blocking: tile fetch + Telegram must not stall relay loop."""
@@ -133,7 +149,7 @@ class TelegramNotifier:
             track_ids = event_track_ids(event)
             if self._started_alert_ids.intersection(track_ids):
                 # Same event after a merge or a partial all-clear: already announced.
-                self._started_alert_ids.update(track_ids)
+                self.mark_announced(track_ids)
                 continue
             try:
                 if self._is_stale_active_event(event):
@@ -143,7 +159,7 @@ class TelegramNotifier:
                     if self._is_stale_active_event(event):
                         continue
                     self._last_notify_key[alert_id] = key
-                    self._started_alert_ids.update(event_track_ids(event))
+                    self.mark_announced(event_track_ids(event))
             except Exception as exc:
                 self._log_send_error(exc)
 
@@ -173,6 +189,10 @@ class TelegramNotifier:
                     return
                 await self._send_kfar_kama_alert(event, started=False)
                 self._terminated_alert_ids.update(track_ids)
+                # Close the whole announced event, so that a later alert is announced again.
+                for group in self._announced_events:
+                    if group & track_ids:
+                        track_ids = track_ids | group
                 self._started_alert_ids -= track_ids
                 for tid in track_ids:
                     self._last_notify_key.pop(tid, None)

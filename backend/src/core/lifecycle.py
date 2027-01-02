@@ -3,10 +3,26 @@
 import logging
 
 from src.utils.cluster_utils import group_events, merge_event_group
+from src.utils.kfar_kama import is_kfar_kama_city
 
 logger = logging.getLogger("IronSightTerminal")
 
 INACTIVITY_TIMEOUT = 1200  # 20 minutes of silence
+
+
+async def notify_ended(store, eid, data, category, telegram_notifier):
+    """Send ENDED, unless another active alert of this category still covers Kfar Kama."""
+    if not telegram_notifier:
+        return
+    for other_id, other in store.items():
+        if (
+            other_id != eid
+            and other["end_time"] is None
+            and other["category"] == category
+            and any(is_kfar_kama_city(c) for c in other["data"].get("all_cities", []))
+        ):
+            return
+    await telegram_notifier.notify_kfar_kama_terminated(data, eid)
 
 
 async def end_event(
@@ -23,8 +39,8 @@ async def end_event(
         logger.info(log_message)
     if ev and not skip_db_log and not ev.get("data", {}).get("is_simulation"):
         await db.log_event(eid, ev["category"], log_status, ev["data"])
-    if ev and telegram_notifier:
-        await telegram_notifier.notify_kfar_kama_terminated(ev["data"], eid)
+    if ev:
+        await notify_ended(store, eid, ev["data"], ev["category"], telegram_notifier)
 
 
 async def maintain_lifecycle(store, engine, db, ws, telegram_notifier, now, broadcast_fn):
@@ -53,8 +69,7 @@ async def maintain_lifecycle(store, engine, db, ws, telegram_notifier, now, broa
                 logger.info(f"EVENT_TIMEOUT: {gid} - Silence depth exceeded. Marking for termination.")
                 if not ev.get("data", {}).get("is_simulation"):
                     await db.log_event(gid, ev["category"], "TIMEOUT", ev["data"])
-                if telegram_notifier:
-                    await telegram_notifier.notify_kfar_kama_terminated(ev["data"], gid)
+                await notify_ended(store, gid, ev["data"], ev["category"], telegram_notifier)
 
         if timed_out:
             active_events = store.active_events
@@ -123,8 +138,7 @@ async def maintain_lifecycle(store, engine, db, ws, telegram_notifier, now, broa
             city_count = len(purge_ev["data"].get("all_cities", []))
             if not purge_ev["data"].get("is_simulation"):
                 await db.log_event(gid, category, "PURGED", purge_ev["data"])
-            if telegram_notifier:
-                await telegram_notifier.notify_kfar_kama_terminated(purge_ev["data"], gid)
+            await notify_ended(store, gid, purge_ev["data"], category, telegram_notifier)
             store.pop(gid)
             purged_ids.append(gid)
             logger.info(f"EVENT_PURGED: {gid} ({category}, {city_count} cities)")

@@ -120,7 +120,7 @@ class TestEventStoreMergeCache:
             "category": "missiles",
             "is_transient": False,
             "lifecycle_status": None,
-            "master_id": "a",
+            "master_id": "a", "cleared": set(),
             "event_time": "t",
         }
         store._masters["a"] = {"data": _analysis([_city("X")]), "dirty": False}
@@ -139,7 +139,7 @@ class TestEventStoreMergeCache:
             "category": "missiles",
             "is_transient": False,
             "lifecycle_status": None,
-            "master_id": "a",
+            "master_id": "a", "cleared": set(),
             "event_time": "t",
         }
         store._masters["a"] = {"data": _analysis([_city("X")]), "dirty": False}

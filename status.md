@@ -8,6 +8,16 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 ## Recently completed
 
+### All-clear by region and restart recovery (2027-01-02)
+
+- Cause: one all-clear comes in several posts, one for each region. The backend ended an alert only if one post cleared all its towns, so cleared alerts stayed until the 20-minute timeout.
+- `event_store.py`, `relay_ingest.py`: each all-clear removes its towns from every active alert; the alert ends with its last town. The log has a `PARTIAL_CLEAR` status.
+- `cluster_utils.py`: an event keeps its origin while its area shrinks, and an ended alert no longer leaves its area on the map. History keeps all towns.
+- `telegram_notifier.py`, `lifecycle.py`: one Kfar Kama ENDED message for each event, and a new ACTIVE message for a later alert.
+- `telegram_source.py`: at start, the posts of the last 20 minutes are reloaded (`restore_window`), without notifications. Alerts that are already in history are skipped.
+- Regression test: `tests/test_all_clear_regression.py` replays the real posts of 2027-01-02, 01:58 to 02:47.
+- [ ] Alerts posted while the backend restarts appear on the map but send no notification.
+
 ### Missile event clustering: one barrage is one event (2027-01-02)
 
 - Cause: the Telegram channel splits a barrage into many posts. The merge rule used area names that are not in the city data, needed equal guessed origins, and measured center to center.
@@ -16,7 +26,6 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - `engine.py`: if the line misses the territory, the pin goes to the fixed point of the territory.
 - Push and Telegram do not repeat a notification when a merged event changes its ID or is partly cleared.
 - Regression test: `tests/test_barrage_regression.py` replays the real posts of 2027-01-02.
-- [ ] Deploy when no alerts are active: a restart clears all active events from memory.
 - [ ] Alert delay: the public Telegram page refreshes about once a minute (median 37 s, maximum 61 s on 2027-01-02).
 - [ ] `AREAS_ADJACENCY` still has names that are not in the city data. Drones and the other categories therefore use the 5 km limit between neighboring areas.
 - [ ] A lone alert with 1 to 3 towns can still get a wrong guessed origin.

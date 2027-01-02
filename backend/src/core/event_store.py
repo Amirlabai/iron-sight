@@ -3,11 +3,13 @@
 import hashlib
 import json
 import logging
+from collections import Counter
 from datetime import datetime
 
 import numpy as np
 
 from src.utils.cluster_utils import group_events
+from src.utils.text_utils import standardize_name
 
 logger = logging.getLogger("IronSightTerminal")
 
@@ -81,13 +83,45 @@ class EventStore:
 
     def _build_view(self):
         view = {}
+        siblings = Counter(stub["master_id"] for stub in self._stubs.values())
         for aid, stub in self._stubs.items():
             view[aid] = self._stub_to_event(aid, stub)
+            # Master data covers every sibling and every town, so it does not
+            # describe one alert of several, or a partly cleared alert.
+            view[aid]["needs_rebuild"] = siblings[stub["master_id"]] > 1 or bool(stub["cleared"])
         return view
+
+    @staticmethod
+    def _uncleared_cities(stub):
+        """Towns still under alert. An ended alert keeps all its towns for the archive."""
+        if stub["end_time"] is not None or not stub["cleared"]:
+            return stub["member_cities"]
+        return [
+            c for c in stub["member_cities"]
+            if standardize_name(c.get("name")) not in stub["cleared"]
+        ]
+
+    def clear_towns(self, std_names):
+        """Apply an all-clear to every active alert. Returns {alert id: towns cleared now}."""
+        newly = {}
+        for aid, stub in self._stubs.items():
+            if stub["end_time"] is not None:
+                continue
+            hit = [
+                c for c in self._uncleared_cities(stub)
+                if standardize_name(c.get("name")) in std_names
+            ]
+            if hit:
+                newly[aid] = hit
+        for aid, hit in newly.items():
+            self._stubs[aid]["cleared"] |= {standardize_name(c["name"]) for c in hit}
+        if newly:
+            self._invalidate()
+        return newly
 
     def _stub_to_event(self, aid, stub):
         master = self._masters[stub["master_id"]]
-        member_cities = stub["member_cities"]
+        member_cities = self._uncleared_cities(stub)
         data = dict(master["data"])
         data["all_cities"] = member_cities
         if member_cities:
@@ -103,6 +137,8 @@ class EventStore:
             "master_id": stub["master_id"],
             "first_seen": stub["first_seen"],
             "allow_strategic": stub["allow_strategic"],
+            "full_cities": stub["member_cities"],
+            "restored": stub["restored"],
         }
 
     def _clustering_view(self):
@@ -207,6 +243,7 @@ class EventStore:
                     stub["end_time"],
                     stub["last_update_time"],
                     len(stub["member_cities"]),
+                    len(stub["cleared"]),
                     stub["master_id"],
                     self._masters[stub["master_id"]].get("dirty", False),
                 )
@@ -234,6 +271,7 @@ class EventStore:
         now,
         processor=None,
         has_newsflash_in_batch=False,
+        restored=False,
     ):
         member_cities = list(analysis.get("all_cities", []))
         analysis = dict(analysis)
@@ -247,6 +285,8 @@ class EventStore:
             # Sticky: an early warning was active when this alert arrived. Missile
             # alerts end the warning, so its later absence says nothing.
             "allow_strategic": has_newsflash_in_batch,
+            "cleared": set(),  # standardized names of towns with an all-clear
+            "restored": restored,  # reloaded at start: do not notify
             "end_time": None,
             "category": a_type,
             "is_transient": a_type == "newsFlash",

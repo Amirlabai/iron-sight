@@ -104,6 +104,23 @@ class MongoManager:
             op["$inc"] = {"updates_count": 1}
         return op
 
+    async def get_archived_alert_ids(self, alert_ids):
+        """Subset of alert_ids already saved in history, alone or inside a merged event."""
+        found = set()
+        if not alert_ids:
+            return found
+        wanted = set(alert_ids)
+        query = {"$or": [{"id": {"$in": alert_ids}}, {"merged_ids": {"$in": alert_ids}}]}
+        for collection in self.collections.values():
+            if collection is None:
+                continue
+            try:
+                async for doc in collection.find(query, {"id": 1, "merged_ids": 1}):
+                    found |= wanted & {doc.get("id"), *(doc.get("merged_ids") or [])}
+            except Exception as e:
+                logger.error(f"DB_ARCHIVED_LOOKUP_FAILURE: {e}")
+        return found
+
     async def log_event(self, event_id, a_type, status, data=None):
         """Non-blocking lifecycle logger. Upserts event documents in event_logs."""
         if self.event_logs is None:

@@ -297,7 +297,8 @@ def group_events(active_events, threshold_km=15, include_all=False):
     for eid, ev in active_events.items():
         if include_all or ev.get("end_time") is None:
             data = ev.get("data", {})
-            cities = data.get("all_cities", [])
+            # All towns, also cleared ones: an all-clear must not split an event.
+            cities = ev.get("full_cities") or data.get("all_cities", [])
             
             # Simple dominant area detection
             areas = [c.get("area", "Unknown") for c in cities if c.get("area")]
@@ -326,17 +327,22 @@ def group_events(active_events, threshold_km=15, include_all=False):
     
     return [[event_items[idx]["id"] for idx in comp] for comp in components]
 
-async def merge_event_group(group_ids, active_events, engine=None, use_polygon_hulls=True):
+async def merge_event_group(
+    group_ids, active_events, engine=None, use_polygon_hulls=True, event_ids=None
+):
     """
     Consolidates a group of alert IDs into a single master payload.
     Uses the first lexicographical ID as the stable Master ID.
+    event_ids: all alerts of the event, also ended ones. The origin comes from
+    all their towns, so it does not change while the all-clears shrink the area.
     """
     if not group_ids:
         return None
 
     # Single-event groups: return stored data directly (no recalculation).
     # This preserves the original detection context (e.g. newsFlash-gated origins).
-    if len(group_ids) == 1:
+    event_ids = event_ids or group_ids
+    if len(event_ids) == 1 and not active_events[group_ids[0]].get("needs_rebuild"):
         eid = group_ids[0]
         ev = active_events[eid]
         data = dict(ev["ev"]["data"] if "ev" in ev else ev["data"])
@@ -393,13 +399,21 @@ async def merge_event_group(group_ids, active_events, engine=None, use_polygon_h
             allow_strategic = any(
                 ev.get("category") == "newsFlash" and ev.get("end_time") is None
                 for ev in active_events.values()
-            ) or any(active_events[eid].get("allow_strategic") for eid in sorted_ids)
-            force_iran = allow_strategic and len(merged_all_cities) > MAX_IRAN_THRESHOLD
-            spatial_clusters = engine.cluster(merged_all_cities)
+            ) or any(active_events[eid].get("allow_strategic") for eid in event_ids)
+            event_cities = {
+                c["name"]: c
+                for eid in event_ids
+                for c in active_events[eid].get("full_cities")
+                or active_events[eid]["data"].get("all_cities", [])
+                if c.get("name")
+            }
+            origin_cities = list(event_cities.values()) or merged_all_cities
+            force_iran = allow_strategic and len(origin_cities) > MAX_IRAN_THRESHOLD
+            spatial_clusters = engine.cluster(origin_cities)
             origin_result = await build_missile_origins(
                 engine,
                 spatial_clusters,
-                merged_all_cities,
+                origin_cities,
                 allow_strategic=allow_strategic,
                 force_iran=force_iran,
                 hull_for_cities=lambda cities: _hull_for_cities(
@@ -408,6 +422,16 @@ async def merge_event_group(group_ids, active_events, engine=None, use_polygon_h
             )
             merged_clusters = origin_result["clusters"]
             merged_trajectories = origin_result["trajectories"]
+            if len(origin_cities) != len(merged_all_cities):
+                # Keep the origin; draw only the towns still under alert.
+                origin = merged_trajectories[0]["origin"]
+                merged_trajectories = [dict(merged_trajectories[0], target_coords=new_cnt)]
+                merged_clusters = [{
+                    "origin": origin,
+                    "centroid": rc["centroid"],
+                    "cities": rc["cities"],
+                    "hull": _hull_for_cities(engine, rc["cities"], merge_factor, use_polygon_hulls),
+                } for rc in engine.cluster(merged_all_cities)]
             base_data["title"] = origin_result["title"]
             base_data["zoom_level"] = origin_result["zoom_level"]
             for key in ("origin_candidates", "origin_ml_scores", "origin_resolved_by", "origin_ml_confidence"):
@@ -433,11 +457,17 @@ async def merge_event_group(group_ids, active_events, engine=None, use_polygon_h
             }]
     else:
         # Multi-cluster threats (Infiltration, Earthquake) accumulate original markers
-        merged_clusters = list(base_data.get("clusters", []))
-        for other_id in sorted_ids[1:]:
+        # Siblings share one payload, so keep one marker per town still under alert.
+        names = {c.get("name") for c in merged_all_cities}
+        by_towns = {}
+        for other_id in sorted_ids:
             other_item = active_events[other_id]
             other_data = other_item["ev"]["data"] if "ev" in other_item else other_item["data"]
-            merged_clusters.extend(other_data.get("clusters", []))
+            for cluster in other_data.get("clusters", []):
+                towns = frozenset(c.get("name") for c in cluster.get("cities", []))
+                if towns & names:
+                    by_towns.setdefault(towns, cluster)
+        merged_clusters = list(by_towns.values())
             # No trajectories for these types
             
     base_data["all_cities"] = merged_all_cities
@@ -479,12 +509,14 @@ async def build_merged_payloads(
     """
     Legacy wrapper for websocket broadcast, utilizing refactored grouping logic.
     """
-    clusters = group_events(active_events, threshold_km, include_all=False)
-    
     merged_payloads = []
-    for group_ids in clusters:
+    for event_ids in group_events(active_events, threshold_km, include_all=True):
+        group_ids = [eid for eid in event_ids if active_events[eid].get("end_time") is None]
+        if not group_ids:
+            continue
         payload = await merge_event_group(
-            group_ids, active_events, engine, use_polygon_hulls=use_polygon_hulls
+            group_ids, active_events, engine,
+            use_polygon_hulls=use_polygon_hulls, event_ids=event_ids,
         )
         if payload:
             merged_payloads.append(payload)
