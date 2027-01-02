@@ -25,7 +25,7 @@ Distributing strategic intelligence to the dashboard via WebSockets.
 
 *   **Endpoint**: `WS /ws`
 *   **Message Types**:
-    *   `health_status`: Connection health and relay availability. Sent after each poll of the alert source. `status` is `OPERATIONAL` or `DEGRADED`; also `upstream_source`, `timestamp`, `version`. It is the heartbeat: the dashboard shows "NO LIVE DATA" when the socket is closed, when the status is not `OPERATIONAL`, or when no `health_status` arrives for 15 s (measured with the device clock at arrival, not with `timestamp`).
+    *   `health_status`: Connection health and alert source availability. Sent once after each poll of the alert source, also when the poll failed (see section 5). `status` is `OPERATIONAL` or `DEGRADED`; also `upstream_source`, `timestamp`, `version`. It is the heartbeat: the dashboard shows "NO LIVE DATA" when the socket is closed, when the status is not `OPERATIONAL`, or when no `health_status` arrives for 15 s (measured with the device clock at arrival, not with `timestamp`).
     *   `multi_alert`: `{ "events": [...] }`, the full list of active alerts. The dashboard replaces its list with it; an empty list means no active alerts.
     *   `alert`: Unified strategic threat analysis.
 *   **On connect** the server sends `multi_alert` first, also with an empty list, then `history_sync`. An alert that ended while a client was away is thus removed.
@@ -54,3 +54,21 @@ Ensuring all components are on the same sprint.
 
 *   **Endpoint**: `GET /status` (on Backend)
 *   **Structure**: `{ "version": "X.Y.Z", "status": "Alpha" }`
+
+---
+
+## 5. SOURCE HEALTH
+Whether the backend can really read its alert source.
+
+*   **Endpoint**: `GET /` (on Backend, public)
+*   **Structure**: `{ "status", "version", "engine", "timestamp", "source", "last_good_fetch" }`
+    *   `status`: `STARTING` until the first poll has finished, then `OPERATIONAL` or `DEGRADED`, the same as the last `health_status`. Also `DEGRADED` if the polling loop has not reported for 30 s.
+    *   `source`: `telegram`, `relay` or `none` (no source configured); `null` while starting.
+    *   `last_good_fetch`: time of the last successful read of the source, or `null`.
+*   **The HTTP status is always 200**, also when `DEGRADED`. The host can use this path to decide on a restart, and a restart during a source outage would drop every WebSocket. An uptime monitor must check the body for `"status": "OPERATIONAL"`, not the HTTP status.
+*   **`DEGRADED`** means one of:
+    *   Relay: timeout, connection error, a status other than 200, or a reply that is not JSON. At the first failure.
+    *   Telegram: no successful fetch for 30 s (or none yet after a start). A page without any recognisable post (changed markup, error or consent page with HTTP 200) is a failed fetch, not "no alerts".
+    *   The alerts were read but could not all be processed or sent to the dashboards.
+    *   No alert source is configured.
+*   A failed read changes nothing in the active alerts. One alert that cannot be processed does not stop the others. If it was restored after a start, it is tried again at each poll until it is 20 minutes old, and `DEGRADED` stays until then.

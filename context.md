@@ -47,7 +47,8 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 ### Backend modules
 
 - `src/core/` — `event_store.py` (stub+master), `lifecycle.py`, `relay_ingest.py`, `missile_origins.py`, clustering/PCA, multi-threat processing; `origin_replay.py` for dev step-through trace.
-- `src/api/` — WebSocket sync (`source_read`: no empty alert list before the first good read after a start), REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
+- `src/api/` — WebSocket sync (`source_read`: no empty alert list before the first good read after a start; `GET /` gives the real source health, always HTTP 200), REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
+- Source health (`main.py`): one `health_status` after each poll, after ingest and broadcast. `DEGRADED` when the read, the ingest or the alert broadcast failed, or when no source is configured. See Communication Protocol, section 5.
 - `src/utils/` — trajectory helpers, `archive_normalize.py` (legacy missile archive rebuild).
 - Geodata — `tactical_borders.json` (visuals), `calculation_borders.json` (logic), `cities.json` / `polygons.json` (city boundaries).
 

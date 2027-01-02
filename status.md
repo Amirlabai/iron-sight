@@ -17,9 +17,7 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - `telegram_source.py`: a first poll longer than 30 s no longer counts as unhealthy, which lost the restored alerts.
 - `TacticalProvider.jsx`: the server list replaces the old list. A socket that is silent for 45 to 60 s is closed and opened again. Reconnect delays have a random part, and the server reuses the last alert list, so that many dashboards can reconnect together.
 - Tests: `tests/test_ws_connect_sync.py`, `tests/test_telegram_source.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
-- [ ] If the first poll after a restart succeeds but ingesting one alert raises, the restored alerts can be lost, and dashboards are then told that the list is empty. Planned for the source-health branch.
 - [ ] Relay mode has no restore at start: after a restart the list is only what the relay returns.
-- [ ] In relay mode one relay timeout can leave up to 16 s between two health messages, so the warning can show for a moment.
 
 ### All-clear by region and restart recovery (2027-01-02)
 
@@ -30,6 +28,16 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - `telegram_source.py`: at start, the posts of the last 20 minutes are reloaded (`restore_window`), without notifications. Alerts that are already in history are skipped.
 - Regression test: `tests/test_all_clear_regression.py` replays the real posts of 2027-01-02, 01:58 to 02:47.
 - [ ] Alerts posted while the backend restarts appear on the map but send no notification.
+
+### The server said healthy when its source was not (2027-01-02)
+
+- Cause: a relay timeout or an error during ingest sent no health message, a Telegram page without posts counted as "no alerts", and `GET /` always said OPERATIONAL.
+- `main.py`: one health message after each poll, whatever happened. DEGRADED when the read, the ingest or the alert broadcast failed, and when no source is configured. A failed alert broadcast is repeated at the next poll.
+- `telegram_source.py`: a page without any post is a failed fetch. The last post number and the restore after a start do not change.
+- `relay_ingest.py`: one bad alert no longer loses the others. A restored alert that failed is tried again at each poll until it is 20 minutes old. Until then the status is DEGRADED, and no empty list is sent before the first OPERATIONAL.
+- `ws_manager.py`: `GET /` gives the real status (STARTING before the first poll), the source, and the time of the last good read. Always HTTP 200.
+- Test: `tests/test_source_health.py`.
+- [ ] Set the uptime monitor to check the body of `GET /` for `"status": "OPERATIONAL"`, not the HTTP status.
 
 ### Push notifications were lost without a trace (2027-01-02)
 

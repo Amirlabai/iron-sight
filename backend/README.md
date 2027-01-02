@@ -11,6 +11,7 @@ The **Iron Sight Backend** is a high-availability intelligence engine responsibl
 - **Mission Archiving**: Full persistence of every alert wave into **MongoDB Atlas** for long-term strategic analysis.
 - **Unified API & WebSocket Gateway**:
     - `GET /api/history`: High-speed historical queries with category and time-window support.
+    - `GET /`: Health of the alert source and time of the last good read. Always HTTP 200: a monitor must check the body for `"status": "OPERATIONAL"`.
     - `WS /ws`: Sub-second broadcasting of tactical updates to connected dashboards.
 - **Data Utilities**:
     - `migrate_history.py`: Tool for ingesting legacy JSON datasets into the cloud database.
