@@ -1,0 +1,46 @@
+/* Fallback values: this screen must be readable even without the other style sheets. */
+.app-stopped {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 24px;
+    background: var(--bg-primary, #0a0a0c);
+    color: var(--text-main, #e0e0e0);
+    font-size: 16px;
+    text-align: center;
+}
+
+.app-stopped__title,
+.map-stopped__title {
+    color: #ff944d;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+}
+
+.app-stopped__title {
+    font-size: 24px;
+}
+
+.error-reload-btn {
+    min-height: 44px;
+}
+
+.map-stopped {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px;
+    text-align: center;
+}
+
+html[data-theme='light'] .app-stopped__title,
+html[data-theme='light'] .map-stopped__title {
+    color: #c2410c;
+}
