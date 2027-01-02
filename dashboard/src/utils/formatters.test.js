@@ -108,6 +108,11 @@ describe('parseEventTimeMs', () => {
 });
 
 describe('sortEventsByLatestFirst', () => {
+  it('should leave out a null event and keep the others', () => {
+    const events = [{ id: 'a', time: '2026-01-01T10:00:00' }, null, { id: 'b', time: '2026-01-01T11:00:00' }];
+    expect(sortEventsByLatestFirst(events).map((e) => e.id)).toEqual(['b', 'a']);
+  });
+
   it('sorts events newest-first by time', () => {
     const events = [
       { id: 'a', time: '2024-03-15T10:00:00' },

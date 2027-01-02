@@ -2,6 +2,9 @@ export const WS_RECONNECT_BASE_MS = 3000;
 export const WS_RECONNECT_MAX_MS = 60_000;
 /** First N reconnect waits stay at base delay before exponential backoff. */
 export const WS_RECONNECT_FLAT_ATTEMPTS = 3;
+/** Random extra time, so that all dashboards do not reconnect at the same moment. Never shortens a wait. */
+export const WS_RECONNECT_JITTER_RATIO = 0.5;
+export const SOCKET_SILENCE_JITTER_MS = 15_000;
 
 /** Backoff: 3s × 3 attempts, then 6s, 12s, 24s, … capped at 60s. */
 export function getWsReconnectDelayMs(failCount) {
@@ -20,7 +23,7 @@ let failStreak = 0;
 export function consumeWsReconnectDelayMs() {
   const delay = getWsReconnectDelayMs(failStreak);
   failStreak += 1;
-  return delay;
+  return delay * (1 + Math.random() * WS_RECONNECT_JITTER_RATIO);
 }
 
 export function resetWsFailStreak() {

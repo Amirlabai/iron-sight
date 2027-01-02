@@ -14,17 +14,19 @@ logger = logging.getLogger("IronSightTerminal")
 CLEARANCE_BROADCAST_ALL_WHEN_UNKNOWN_ID = True
 
 
-async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier, now):
+async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier, now, failed=None):
     """
     Process one relay poll batch.
     Returns True if client-visible state changed.
+    Alerts that raised are added to the list `failed`.
     """
     has_newsflash_in_batch = any(
         a.get("type") == "newsFlash" and (a.get("data") or a.get("cities"))
         for a in alerts
     )
     changed = False
-    active_events = store.active_events
+    failed = [] if failed is None else failed
+    state_before = store.compute_broadcast_hash()
 
     # Reloaded posts after a start: rebuild the state, but send no notifications.
     restoring = any(a.get("restored") for a in alerts)
@@ -35,110 +37,118 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
         archived = await db.get_archived_alert_ids([a["id"] for a in alerts if a.get("restored")])
 
     for alert_payload in alerts:
-        a_type = str(alert_payload.get("type", ""))
-        instructions = str(alert_payload.get("instructions", ""))
-        alert_id = alert_payload.get("id")
+        try:
+            a_type = str(alert_payload.get("type", ""))
+            instructions = str(alert_payload.get("instructions", ""))
+            alert_id = alert_payload.get("id")
 
-        is_warning = a_type == "newsFlash" and (alert_payload.get("data") or alert_payload.get("cities"))
-        is_clearance = "האירוע הסתיים" in instructions or (a_type == "newsFlash" and not is_warning)
+            is_warning = a_type == "newsFlash" and (alert_payload.get("data") or alert_payload.get("cities"))
+            is_clearance = "האירוע הסתיים" in instructions or (a_type == "newsFlash" and not is_warning)
 
-        if is_clearance:
-            if await _handle_clearance(
-                store, dm, db, telegram_notifier, now, alert_id, instructions, active_events,
-                cleared_cities=alert_payload.get("clearedCities"),
-            ):
-                changed = True
-            active_events = store.active_events
-            continue
+            if is_clearance:
+                if await _handle_clearance(
+                    store, dm, db, telegram_notifier, now, alert_id, instructions, store.active_events,
+                    cleared_cities=alert_payload.get("clearedCities"),
+                ):
+                    changed = True
+                continue
 
-        if a_type not in ("missiles", "hostileAircraftIntrusion", "terroristInfiltration", "earthQuake", "newsFlash"):
-            continue
-        if not alert_id:
-            continue
-        restored = bool(alert_payload.get("restored"))
-        posted_at = alert_payload.get("postedAt", now)
-        seen_at = posted_at if restored else now
+            if a_type not in ("missiles", "hostileAircraftIntrusion", "terroristInfiltration", "earthQuake", "newsFlash"):
+                continue
+            if not alert_id:
+                continue
+            restored = bool(alert_payload.get("restored"))
+            posted_at = alert_payload.get("postedAt", now)
+            seen_at = posted_at if restored else now
 
-        cities_raw = alert_payload.get("data") or alert_payload.get("cities", [])
-        if isinstance(cities_raw, str):
-            cities_raw = [cities_raw]
-        if is_warning:
-            # Before the archive check: a warning that the first wave ended is
-            # in history, but after a restart the next wave still needs it.
-            store.remember_warning(alert_id, cities_raw, posted_at)
-        if alert_id in archived:
-            continue
-        if not cities_raw:
-            logger.warning(f"EMPTY_PAYLOAD: {alert_id} ({a_type}) - No city data in payload.")
-            continue
+            cities_raw = alert_payload.get("data") or alert_payload.get("cities", [])
+            if isinstance(cities_raw, str):
+                cities_raw = [cities_raw]
+            if is_warning:
+                # Before the archive check: a warning that the first wave ended is
+                # in history, but after a restart the next wave still needs it.
+                store.remember_warning(alert_id, cities_raw, posted_at)
+            if alert_id in archived:
+                continue
+            if not cities_raw:
+                logger.warning(f"EMPTY_PAYLOAD: {alert_id} ({a_type}) - No city data in payload.")
+                continue
 
-        is_simulation = alert_payload.get("is_simulation", False)
-        allow_strategic = (
-            has_newsflash_in_batch
-            or store.has_active_newsflash()
-            or (a_type == "missiles" and store.was_warned(cities_raw, posted_at))
-        )
-        analysis = await processor.process(
-            a_type,
-            cities_raw,
-            active_events=None,
-            has_newsflash_in_batch=allow_strategic,
-            use_polygon_hulls=False,
-        )
-        if not analysis:
-            continue
-
-        if a_type == "missiles":
-            if await _supersede_newsflash(store, analysis, alert_id, is_simulation, db, telegram_notifier, now):
-                changed = True
-
-        event_time = (
-            alert_payload.get("alertDate", "").replace(" ", "T")
-            or datetime.now(TIMEZONE).isoformat()
-        )
-
-        if alert_id in store:
-            upd_changed, new_count, total_cities = await store.apply_rolling_update(
-                alert_id,
-                analysis,
-                a_type,
-                is_simulation,
-                event_time,
-                now,
-                processor,
-                allow_strategic,
+            is_simulation = alert_payload.get("is_simulation", False)
+            allow_strategic = (
+                has_newsflash_in_batch
+                or store.has_active_newsflash()
+                or (a_type == "missiles" and store.was_warned(cities_raw, posted_at))
             )
-            if upd_changed:
-                master_id = store.get(alert_id, {}).get("master_id", alert_id)
-                full_analysis = store.master_data_for_persist(master_id)
-                logger.info(
-                    f"ROLLING_UPDATE: {alert_id} ({a_type}) - +{new_count} new cities. Total: {total_cities}"
-                )
-                if not is_simulation and full_analysis:
-                    await db.log_event(alert_id, a_type, "UPDATED", full_analysis)
-                changed = True
-        else:
-            analysis["id"] = alert_id
-            city_count = await store.register_detection(
-                alert_id,
-                analysis,
+            analysis = await processor.process(
                 a_type,
-                is_simulation,
-                event_time,
-                seen_at,
-                processor=processor,
+                cities_raw,
+                active_events=None,
                 has_newsflash_in_batch=allow_strategic,
-                restored=restored,
+                use_polygon_hulls=False,
             )
-            logger.info(
-                f"DETECTION_SIGNAL: {alert_id} ({a_type}) - "
-                f"{city_count} cities detected. Active events: {len(store)}"
+            if not analysis:
+                continue
+
+            if a_type == "missiles":
+                if await _supersede_newsflash(store, analysis, alert_id, is_simulation, db, telegram_notifier, now):
+                    changed = True
+
+            event_time = (
+                alert_payload.get("alertDate", "").replace(" ", "T")
+                or datetime.now(TIMEZONE).isoformat()
             )
-            if not is_simulation and not restored:
-                master_id = store.get(alert_id, {}).get("master_id", alert_id)
-                persist_data = store.master_data_for_persist(master_id) or analysis
-                await db.log_event(alert_id, a_type, "DETECTED", persist_data)
-            changed = True
+
+            if alert_id in store:
+                upd_changed, new_count, total_cities = await store.apply_rolling_update(
+                    alert_id,
+                    analysis,
+                    a_type,
+                    is_simulation,
+                    event_time,
+                    now,
+                    processor,
+                    allow_strategic,
+                )
+                if upd_changed:
+                    master_id = store.get(alert_id, {}).get("master_id", alert_id)
+                    full_analysis = store.master_data_for_persist(master_id)
+                    logger.info(
+                        f"ROLLING_UPDATE: {alert_id} ({a_type}) - +{new_count} new cities. Total: {total_cities}"
+                    )
+                    if not is_simulation and full_analysis:
+                        await db.log_event(alert_id, a_type, "UPDATED", full_analysis)
+                    changed = True
+            else:
+                analysis["id"] = alert_id
+                city_count = await store.register_detection(
+                    alert_id,
+                    analysis,
+                    a_type,
+                    is_simulation,
+                    event_time,
+                    seen_at,
+                    processor=processor,
+                    has_newsflash_in_batch=allow_strategic,
+                    restored=restored,
+                )
+                logger.info(
+                    f"DETECTION_SIGNAL: {alert_id} ({a_type}) - "
+                    f"{city_count} cities detected. Active events: {len(store)}"
+                )
+                if not is_simulation and not restored:
+                    master_id = store.get(alert_id, {}).get("master_id", alert_id)
+                    persist_data = store.master_data_for_persist(master_id) or analysis
+                    await db.log_event(alert_id, a_type, "DETECTED", persist_data)
+                changed = True
+        except Exception:  # one bad alert must not lose the others
+            logger.exception("ALERT_INGEST_FAILURE: %.300s", alert_payload)
+            failed.append(alert_payload)
+
+    # A failed alert can be half registered. Only then broadcast it: the source can serve a
+    # bad alert again at every poll.
+    if failed and store.compute_broadcast_hash() != state_before:
+        changed = True
 
     if restoring:
         logger.info(f"ALERTS_RESTORED: {len(store)} alerts reloaded from recent posts")

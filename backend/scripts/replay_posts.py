@@ -32,7 +32,7 @@ from src.core.lifecycle import maintain_lifecycle  # noqa: E402
 from src.core.relay_ingest import ingest_relay_batch  # noqa: E402
 from src.core.threat_processor import ThreatProcessor  # noqa: E402
 from src.data.data_manager import LamasDataManager  # noqa: E402
-from src.services.telegram_source import TelegramAlertSource, parse_post  # noqa: E402
+from src.services.telegram_source import EmptyPage, TelegramAlertSource, parse_post  # noqa: E402
 from src.utils.cluster_utils import build_merged_payloads  # noqa: E402
 from src.utils.config import (  # noqa: E402
     COLLECTION_POSTS, DB_NAME, MONGO_URI, TELEGRAM_ALERT_CHANNEL, TIMEZONE,
@@ -70,6 +70,8 @@ async def posts_from_channel(channel, start, end):
             for attempt in range(4):
                 try:
                     return await source._fetch(session, **where)
+                except EmptyPage:
+                    return []  # the end of the channel
                 except (aiohttp.ClientError, asyncio.TimeoutError):
                     if attempt == 3:
                         raise

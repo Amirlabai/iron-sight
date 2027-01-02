@@ -93,7 +93,7 @@
   line-height: 1.4;
 }
 
-.alert-prefs-panel__hint {
+.alert-prefs-panel__label .alert-prefs-panel__hint {
   margin-top: 6px;
   color: #ff9500;
 }

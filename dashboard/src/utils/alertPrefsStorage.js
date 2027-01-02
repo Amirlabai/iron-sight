@@ -4,6 +4,7 @@ export const STORAGE_KEYS = {
   UI: 'iron_sight_prefs_ui',
   MAP: 'iron_sight_map_zoom',
   PUSH: 'iron_sight_push',
+  PUSH_CONFIRMED: 'iron_sight_push_confirmed',
   LEGACY: 'iron_sight_alert_prefs',
 };
 
@@ -12,6 +13,7 @@ const UI_FIELDS = [
   'notifyPermission',
   'geoPermission',
   'scope',
+  'scopeReset',
   'radiusKm',
   'wizardDismissed',
   'showUserLocationOnMap',
@@ -22,7 +24,8 @@ const PUSH_FIELDS = ['pushEndpoint', 'pushClientToken'];
 const ALL_PARTITIONS = ['ui', 'map', 'push'];
 const DEBOUNCE_MS = 300;
 
-const lastSavedJson = { ui: null, map: null, push: null };
+/** The UI partition as this tab last read or wrote it; anything else came from another tab. */
+let lastSeenUi = null;
 let debounceTimer = null;
 let pendingSnapshot = null;
 let pendingOptions = null;
@@ -77,11 +80,11 @@ function pickMap(prefs) {
   };
 }
 
-function writePartition(name, storage, key, payload) {
+function writePartition(storage, key, payload) {
   const json = JSON.stringify(payload);
-  if (lastSavedJson[name] === json) return;
-  safeSet(storage, key, json);
-  lastSavedJson[name] = json;
+  // Compare with what is stored, not with our last write: another tab may have written since.
+  if (safeGet(storage, key) !== json) safeSet(storage, key, json);
+  if (key === STORAGE_KEYS.UI) lastSeenUi = safeGet(storage, key);
 }
 
 function persistSnapshot(prefs, options = {}) {
@@ -91,13 +94,13 @@ function persistSnapshot(prefs, options = {}) {
   const writePush = !partitions || partitions.includes('push');
 
   if (writeUi) {
-    writePartition('ui', localStorage, STORAGE_KEYS.UI, pickUi(prefs, { includeLocation }));
+    writePartition(localStorage, STORAGE_KEYS.UI, pickUi(prefs, { includeLocation }));
   }
   if (writeMap) {
-    writePartition('map', localStorage, STORAGE_KEYS.MAP, pickMap(prefs));
+    writePartition(localStorage, STORAGE_KEYS.MAP, pickMap(prefs));
   }
   if (writePush) {
-    writePartition('push', sessionStorage, STORAGE_KEYS.PUSH, pickPush(prefs));
+    writePartition(sessionStorage, STORAGE_KEYS.PUSH, pickPush(prefs));
   }
 }
 
@@ -155,6 +158,7 @@ function readJson(storage, key) {
 export function loadMergedPrefs(defaultPrefs) {
   migrateLegacyBlob();
 
+  lastSeenUi = safeGet(localStorage, STORAGE_KEYS.UI);
   const ui = readJson(localStorage, STORAGE_KEYS.UI) || {};
   const map = readJson(localStorage, STORAGE_KEYS.MAP) || {};
   const push = readJson(sessionStorage, STORAGE_KEYS.PUSH) || {};
@@ -220,6 +224,36 @@ export function disposePersistPrefs() {
   flushPersistPrefs();
 }
 
+/** Preferences another tab saved since this tab last read or wrote them, else null. */
+export function readUiFromOtherTab() {
+  const raw = safeGet(localStorage, STORAGE_KEYS.UI);
+  if (!raw || raw === lastSeenUi) return null;
+  lastSeenUi = raw;
+  return readJson(localStorage, STORAGE_KEYS.UI);
+}
+
+/** Forget a UI write that is still waiting; the map and push parts are kept. */
+export function dropPendingUiWrite() {
+  if (!pendingOptions) return;
+  pendingOptions = {
+    ...pendingOptions,
+    partitions: partitionsList(pendingOptions).filter((name) => name !== 'ui'),
+  };
+}
+
+/**
+ * What the push server last confirmed, or null when that is unknown.
+ * In localStorage because every tab shares one push subscription.
+ */
+export function loadConfirmedPush() {
+  return readJson(localStorage, STORAGE_KEYS.PUSH_CONFIRMED);
+}
+
+export function saveConfirmedPush(confirmed) {
+  if (confirmed) safeSet(localStorage, STORAGE_KEYS.PUSH_CONFIRMED, JSON.stringify(confirmed));
+  else safeRemove(localStorage, STORAGE_KEYS.PUSH_CONFIRMED);
+}
+
 /** Infer partitions touched by a shallow patch object. */
 export function partitionsForPatch(patch) {
   const keys = Object.keys(patch);
@@ -240,7 +274,5 @@ export function _resetPersistStateForTests() {
   debounceTimer = null;
   pendingSnapshot = null;
   pendingOptions = null;
-  lastSavedJson.ui = null;
-  lastSavedJson.map = null;
-  lastSavedJson.push = null;
+  lastSeenUi = null;
 }

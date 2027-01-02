@@ -53,9 +53,11 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 ### Backend modules
 
 - `src/core/` — `event_store.py` (stub+master), `lifecycle.py`, `relay_ingest.py`, `missile_origins.py`, clustering/PCA, multi-threat processing; `origin_replay.py` for dev step-through trace.
-- `src/api/` — WebSocket sync, REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
+- `src/api/` — WebSocket sync (`source_read`: no empty alert list before the first good read after a start; `GET /` gives the real source health, always HTTP 200), REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
+- Source health (`main.py`): one `health_status` after each poll, after ingest and broadcast. `DEGRADED` when the read, the ingest or the alert broadcast failed, or when no source is configured. See Communication Protocol, section 5.
 - `src/utils/` — trajectory helpers, `archive_normalize.py` (legacy missile archive rebuild).
 - Geodata — `tactical_borders.json` (visuals), `calculation_borders.json` (logic), `cities.json` / `polygons.json` (city boundaries).
+- Push delivery (`push_manager.py`): runs in the background, so polling does not wait for it. Up to 10 sends at once, TTL 120 s, `Urgency: high`, limits of 10 s for each wait and 12 s for the whole send. The newest state wins: a broadcast replaces the messages to send, and each phone has one send at a time, chosen when a slot is free (new events first, ended events never). One push host gets at most 8 of 10 slots, 2 until it answers a send or after a timeout, and no new sends while 2 or more given-up sends still run. Hosts without an answer to their last send share 4 slots, and 2 of these are kept for them. From 50 given-up sends on, only hosts that answered before get sends. If the subscriber read fails or takes over 5 s, the last good list is used; the first read after a start gets 30 s and is repeated 3 s after each failure while events are active. An endpoint must be a plain `https://` address on port 443; a malformed stored subscription is skipped. Only 404/410 removes a subscription. Pushes in progress get 12 s to finish on Ctrl+C; a platform stop (SIGTERM) skips this. One `PUSH_FANOUT` log line per burst of sends, when the sends or the events end; logs show the push host, never the endpoint.
 
 ### Dashboard highlights
 
@@ -64,6 +66,10 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 - Map: Leaflet, origin corridors, country silhouettes (`countries.json`), city boundary strokes, `TacticalMotionLayer` (missiles + interceptors), `TrackingDrone` (drones), `UserLocationMarker` (blue dot when geo granted). Motion sprites: inbound `rocket.png`, interceptors `anti-missile.png`, drones `drone.png`; PNG top = forward for rotatable units; `screenBearingBetween` + `motionSpriteTransformCss`; center via Leaflet `iconAnchor` + wrap flex; optional `SPRITE_HEADING_OFFSET_DEG` in `trajectoryPaths.js`.
 - Mobile shell: fixed bottom sheet, motion-value drag, 45px header — see Mobile Shell Spec.
 - Alert prefs: scoped push (all/radius/exact), partitioned localStorage/sessionStorage, optional Telegram Kfar Kama alerts.
+- Alert scope without a known position: the dashboard (`matchesAlertScope`) alerts for everything and asks the push server for all alerts until a position is known. The backend (`alert_matching.py`) returns no match for radius/exact without a position.
+- Coordinates that are not numbers are skipped (`readEventPoints` in `mapGeometry.js`). If the distance to an event cannot be judged (no usable coordinates, or some unreadable), a radius/exact scope alerts. The backend returns no match, or fails, in that case.
+- In-page alert notification (tab hidden): `showAlertNotification` goes through the service worker, because Chrome for Android throws on `new Notification()`. It has the same tag, options and words as the push (`sw.js`, `format_push_body`), so a person with push on gets one notification per alert. It never throws and is never awaited.
+- A render error is kept inside one part by `ErrorBoundary`. One is around each part in `App.jsx`, one around the dashboard (below `TacticalProvider`, so the connection and the sound go on) and the outermost in `main.jsx`. They offer a reload and never reload by themselves. The alert list, the map and the live alert line are tried again once for each new list of alerts (`resetKeys`), so one odd event does not hide the next alerts.
 - Simulation (`is_simulation`): dashboard WebSocket only; no Web Push, Telegram, salvo persist, or `event_logs` lifecycle writes. Local relay: `backend/simulator/` on `127.0.0.1:8081` with `IRON_SIGHT_DEV=1` and matching `RELAY_AUTH_KEY`.
 
 ## Frontend module map
@@ -71,7 +77,10 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 | Path | Role |
 |------|------|
 | `context/TacticalProvider.jsx` | Global state, WS lifecycle, audio |
+| `utils/liveFeed.js`, `hooks/useLiveFeed.js` | Live / connecting / no-live-data state; time limits (15 s health, 45 to 60 s silent socket) |
 | `utils/constants.js` | Env, WS URLs, colors, geodata |
+| `utils/alertNotification.js` | System notification for a live alert while the tab is hidden |
+| `components/ErrorBoundary/` | `ErrorBoundary` and what it shows: whole app stopped, map stopped, strip that names the stopped parts |
 | `components/Map/MapViewer.jsx` | Leaflet container |
 | `components/Map/ThreatOverlay.jsx` | Clusters, trajectories, boundaries |
 | `components/Map/TacticalMotionLayer.jsx` | Missile intercept animation |

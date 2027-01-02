@@ -19,6 +19,11 @@ Semantics:
   Cleared cities are removed from active alerts so they are not re-detected
   after the ended event is purged.
 - Unrecognised posts are dropped.
+- A page without any post (changed markup, consent or error page with HTTP 200)
+  is a failed fetch, never "no alerts": the channel always shows recent posts.
+- A second page (burst gap, restore) that fails costs one poll. If it fails again,
+  the posts in hand are served without it. The skipped posts are never read or saved, so the
+  source is not healthy for `restore_window` seconds: they can hold active alerts.
 - Every post read from the channel is kept in `unsaved_posts` until
   `PostArchive` stores it, so an alert can be replayed exactly.
 """
@@ -78,6 +83,7 @@ COUNTDOWN_SUFFIX = re.compile(r"\s*\((?:[^()]*(?:שני|דק)[^()]*|מיידי)\
 
 # About 20 posts per page; a large barrage has about 60 posts in 20 minutes.
 MAX_RESTORE_PAGES = 15
+POSTS_PER_PAGE = 20
 
 # Posts waiting for the database. The oldest are dropped above this.
 MAX_UNSAVED_POSTS = 5000
@@ -166,6 +172,10 @@ def parse_post(pid, text, posted_at, tz=None):
     }
 
 
+class EmptyPage(ValueError):
+    """A page (HTTP 200) without any post, where there must be posts."""
+
+
 class TelegramAlertSource:
     def __init__(self, channel, poll_seconds=5.0, active_window=90, max_post_age=300,
                  stale_after=30, tz=None, restore_window=0):
@@ -185,10 +195,19 @@ class TelegramAlertSource:
         self.last_fetch = 0.0
         self.last_ok = None
         self.last_error = None
+        self._extra_page_retry = False  # the last poll stopped at a failed second page
+        self._extra_page_error = None  # this poll goes on without a second page
+        self.incomplete_until = 0.0  # skipped posts can hold active alerts until then
 
     @property
     def healthy(self):
-        return self.last_ok is not None and time.time() - self.last_ok <= self.stale_after
+        """For reporting only: what poll() returns was read, and must always be ingested."""
+        now = time.time()
+        return (
+            self.last_ok is not None
+            and now - self.last_ok <= self.stale_after
+            and now >= self.incomplete_until
+        )
 
     async def _fetch(self, session, after=None, before=None):
         url = self.url + (f"?after={after}" if after else f"?before={before}" if before else "")
@@ -197,16 +216,46 @@ class TelegramAlertSource:
                 raise aiohttp.ClientResponseError(
                     resp.request_info, resp.history, status=resp.status, message="t.me preview"
                 )
-            return extract_posts(await resp.text())
+            posts = extract_posts(await resp.text())
+        # After last_id there are posts: the first page showed them. An older page is empty
+        # only at the start of a channel, so at a low post id.
+        if after or (before and before > POSTS_PER_PAGE):
+            self._require_posts(posts)
+        return posts
+
+    @staticmethod
+    def _require_posts(posts):
+        if not posts:
+            raise EmptyPage("page has no recognisable posts")
+        return posts
+
+    async def _fetch_extra(self, session, **page):
+        """A second page. Raises once, to try again; then gives no posts instead."""
+        try:
+            return await self._fetch(session, **page)
+        except Exception as e:
+            if not self._extra_page_retry:
+                self._extra_page_retry = True
+                raise
+            self._extra_page_error = f"{type(e).__name__}: {e}"
+            # Here, so that no later error in this poll can lose it.
+            self.incomplete_until = time.time() + self.restore_window
+            logger.warning(f"TELEGRAM_EXTRA_PAGE_SKIPPED: {page} {self._extra_page_error}")
+            return []
 
     async def poll(self, session):
         """Fetch new posts (at most every poll_seconds) and return the current batch."""
         now = time.time()
         if now - self.last_fetch >= self.poll_seconds:
             self.last_fetch = now
+            self._extra_page_error = None
             try:
                 await self._ingest(session, now)
-                self.last_ok, self.last_error = now, None
+                self.last_error = self._extra_page_error
+                if not self._extra_page_error:
+                    # Not `now`: a slow first poll would count as unhealthy and lose its batch.
+                    self.last_ok = time.time()
+                    self._extra_page_retry = False
             except Exception as e:  # network, throttling, markup change
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.warning(f"TELEGRAM_FETCH_FAILED: {self.last_error}")
@@ -219,19 +268,20 @@ class TelegramAlertSource:
             del self.unsaved_posts[pid]
 
     async def _ingest(self, session, now):
-        posts = await self._fetch(session)
+        # Raise before any state changes: last_id and the restore must survive a bad page.
+        posts = self._require_posts(await self._fetch(session))
         if self.last_id is None:
             self._keep_for_archive(posts)
             restored = await self._recent_alerts(session, posts) if self.restore_window else []
-            self.last_id = posts[-1][0] if posts else 0
+            self.last_id = posts[-1][0]
             self.pending_restored = restored
             logger.info(
                 f"TELEGRAM_BASELINE: channel={self.channel} last_post={self.last_id} "
                 f"restored_posts={len(restored)}"
             )
             return
-        if posts and posts[0][0] > self.last_id + 1:
-            posts = await self._fetch(session, after=self.last_id) + posts  # burst gap
+        if posts[0][0] > self.last_id + 1:
+            posts = await self._fetch_extra(session, after=self.last_id) + posts  # burst gap
         self._keep_for_archive(p for p in posts if p[0] > self.last_id)
         for pid, text, posted_at in sorted({p[0]: p for p in posts}.values()):
             if pid <= self.last_id:
@@ -243,7 +293,7 @@ class TelegramAlertSource:
                 continue
             parsed = parse_post(pid, text, posted_at, self.tz)
             if parsed is None:
-                logger.info(f"TELEGRAM_SKIP: post {pid} unrecognised: {text.splitlines()[0][:60]!r}")
+                logger.info(f"TELEGRAM_SKIP: post {pid} unrecognised: {text[:60]!r}")
                 continue
             parsed["postedAt"] = posted_at.timestamp()
             if parsed["kind"] == "clearance":
@@ -267,9 +317,9 @@ class TelegramAlertSource:
         cutoff = datetime.now(timezone.utc).timestamp() - self.restore_window
         by_id = {p[0]: p for p in posts}
         for _ in range(MAX_RESTORE_PAGES):
-            if not by_id or min(p[2].timestamp() for p in by_id.values()) < cutoff:
+            if min(p[2].timestamp() for p in by_id.values()) < cutoff:
                 break
-            older = [p for p in await self._fetch(session, before=min(by_id)) if p[0] not in by_id]
+            older = [p for p in await self._fetch_extra(session, before=min(by_id)) if p[0] not in by_id]
             if not older:
                 break
             by_id.update({p[0]: p for p in older})

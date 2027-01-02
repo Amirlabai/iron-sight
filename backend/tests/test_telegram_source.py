@@ -107,3 +107,25 @@ def test_source_skips_stale_posts_and_reports_failure():
     src.last_fetch = 0
     assert asyncio.run(src.poll(None)) == []
     assert not src.healthy and "throttled" in src.last_error
+
+
+def test_slow_first_poll_is_healthy_when_it_returns_the_restored_alerts(monkeypatch):
+    """Unhealthy here would make main.py skip the batch and lose the restored alerts."""
+    clock = {"now": NOW.timestamp()}
+    monkeypatch.setattr("src.services.telegram_source.time.time", lambda: clock["now"])
+    src = TelegramAlertSource("x", restore_window=1200)
+
+    async def fetch(_session, after=None, before=None):
+        clock["now"] += 16  # two fetches: longer than stale_after (30 s)
+        if before:
+            return [(1, "x", NOW - timedelta(hours=1))]
+        return [(10, MISSILES, NOW - timedelta(minutes=10))]
+
+    src._fetch = fetch
+    first = asyncio.run(src.poll(None))
+    assert [a["id"] for a in first] == ["tg-10"]
+    assert src.healthy
+
+    clock["now"] += 3
+    assert asyncio.run(src.poll(None)) == []
+    assert src.healthy

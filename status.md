@@ -24,6 +24,46 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] After the deploy: confirm `POST_ARCHIVE: N posts saved` in the Render log and run the replay script with MongoDB as the source.
 - [ ] A lone alert with few towns near a large barrage can still get a wrong Gaza origin.
 
+### Alert settings that tell the truth, and no blank app on Android (2027-01-02)
+
+- Cause: with location refused, the setup wizard still said "Location: On" and offered "Near me", which then never alerted. The settings panel sent the old scope and radius to the push server and put them back on screen. On iPhone the notification button did nothing.
+- `useAlertPreferences.js`, `AlertPreferencesWizard.jsx`, `AlertPreferencesPanel.jsx`: the real reason is shown, and the scope goes back to All alerts without location permission. The newest choice is the last one the server receives, and a failed update is shown with "Try again". iPhone shows the "Add to Home Screen" steps.
+- `alertMatching.js`: "Near me" and "Exact location" also alert in the app while the position is not known.
+- Cause of the blank app: Chrome on Android throws an error on `new Notification()`, and nothing caught errors, so one alert in the background removed the whole app.
+- `alertNotification.js`: the notification goes through the service worker, with the same tag and the same words as the push, so the same alert shows one notification. A failure is only logged. The sound, the map and the list do not wait for it.
+- `ErrorBoundary.jsx`, `ErrorNotices.jsx`, `App.jsx`, `main.jsx`: if one part breaks, the others stay and a strip under the header names it, with a RELOAD button. If everything breaks, the screen says that alerts are not being shown.
+- A stopped alert list or map is tried again with every new list of alerts, so one odd event does not hide the next alerts. While the list is stopped, its place (on a phone, the open sheet) says "ALERT LIST STOPPED".
+- `TacticalProvider.jsx`, `formatters.js`: an event with unreadable parts no longer stops the whole app, and an empty event is left out. History that cannot be merged is shown unmerged; if it cannot be drawn at all, the map shows the live events.
+- `mapGeometry.js`, `mapZoomPresets.js`: a coordinate that is not a number is skipped and no longer stops the app. If the distance to an alert cannot be judged, the person is alerted.
+- Tests: `alertSettings.test.jsx`, `pushSync.test.jsx`, `alertNotification.test.js`, `TacticalProvider.notification.test.jsx`, `ErrorBoundary.test.jsx`, `App.errorBoundary.test.jsx`, `alertMatching.test.js`, `mapGeometry.test.js`.
+- [ ] Check on a real Android phone: an alert while the app is in the background, and a tap on the notification.
+- [ ] Check on a real iPhone: Add to Home Screen, then turn notifications on.
+- [ ] The push server has no order number for settings, so after a reload or a gateway timeout an old request can still be written last.
+- [ ] The backend scope check does not alert for an event without usable coordinates.
+- [ ] One event that breaks the map stops the whole map until the next list without that event, or a reload.
+
+### Alert in words on the phone (2027-01-02)
+
+- Cause: on a phone the sheet is fully hidden, so a live alert was only red shapes on the map. On a first visit the setup wizard covered the map during the alert.
+- `LiveAlertLine.jsx`, `liveAlertLine.js`: while there is a live alert, a line at the bottom says type, number of towns and the event time with "min ago". A tap returns to live and opens the sheet. All types are named, most dangerous first. The line does not use the simulation flag: the backend can set it on a real alert when a simulated one merges with it.
+- The line stays until there are no live alerts, also in history views. Without live data it says "NOT LIVE: LAST KNOWN STATE".
+- `App.jsx`: the setup wizard waits until there are no live alerts and the sheet is closed. An open wizard is hidden and comes back at the same step. On a phone the cookie notice also waits. Settings opened on purpose stay open.
+- `layout.css`: the map buttons and RETURN TO LIVE do not cover the line.
+- Tests: `liveAlertLine.test.js`, `App.liveAlertLine.test.jsx`.
+- [ ] The backend does not update the time of an event when the same alert comes back with more towns, so the time shown can be older than the last siren.
+- [ ] Check the line on a real iPhone and Android phone (home indicator, large text).
+
+### No live data warning and ghost alerts (2027-01-02)
+
+- Cause: the dashboard showed "MONITORING AIRSPACE" and 0 / 0 / 0 also when it had no connection or no data. On connect the server did not send an empty alert list, so an ended alert could stay on the map after a reconnect.
+- `liveFeed.js`, `useLiveFeed.js`: one "no live data" state: socket closed, health not OPERATIONAL, or no `health_status` for 15 s.
+- `NoLiveDataBanner.jsx`, `Sidebar.jsx`, `App.jsx`: an orange strip under the header in every view, also on phones, with the time of the last good update. A dash replaces zero; real counts and alerts on the map stay as they are.
+- `ws_manager.py`: on connect the server sends the alert list, also when it is empty, before the history. After a restart it sends no empty list until the first OPERATIONAL health message (`source_read`), so a restart does not clear real alerts.
+- `telegram_source.py`: a first poll longer than 30 s no longer counts as unhealthy, which lost the restored alerts.
+- `TacticalProvider.jsx`: the server list replaces the old list. A socket that is silent for 45 to 60 s is closed and opened again. Reconnect delays have a random part, and the server reuses the last alert list, so that many dashboards can reconnect together.
+- Tests: `tests/test_ws_connect_sync.py`, `tests/test_telegram_source.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
+- [ ] Relay mode has no restore at start: after a restart the list is only what the relay returns.
+
 ### All-clear by region and restart recovery (2027-01-02)
 
 - Cause: one all-clear comes in several posts, one for each region. The backend ended an alert only if one post cleared all its towns, so cleared alerts stayed until the 20-minute timeout.
@@ -37,6 +77,37 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] 11 towns in `lamas_data.json` have the same position (31.5, 35.1), probably a placeholder. They pull the outline south. Find the real positions.
 - [ ] Confirm that production runs the version after commit `b777e0b`, and check the next real all-clear on the map.
 
+### The server said healthy when its source was not (2027-01-02)
+
+- Cause: a relay timeout or an error during ingest sent no health message, a Telegram page without posts counted as "no alerts", and `GET /` always said OPERATIONAL.
+- `main.py`: one health message after each poll, whatever happened. DEGRADED when the read, the ingest or the alert broadcast failed, and when no source is configured. A failed alert broadcast is repeated at the next poll.
+- `telegram_source.py`: a page without any post is a failed fetch. The last post number and the restore after a start do not change. A second page (burst gap, older posts) that fails costs one poll. If it cannot be read twice in a row, the alerts in hand are shown and the posts on that page are skipped for good: an alert that is only there is not shown or restored. The server then reports DEGRADED until 20 minutes after the last skipped page, so dashboards say "No live data" while alerts may be missing.
+- `relay_ingest.py`: one bad alert no longer loses the others. If one alert that is restored after a start cannot be processed, the list sent to dashboards does not contain it: an open dashboard that showed it loses it when a list with other alerts arrives. It is not tried again, because it can have ended meanwhile. The status is DEGRADED ("No live data") until that alert is 20 minutes old, also if it ended earlier. Until then an empty list is sent only when the alerts of a list sent after the restart have ended.
+- `ws_manager.py`: `GET /` gives the real status (STARTING before the first poll), the source, and the time of the last good read. Always HTTP 200.
+- Test: `tests/test_source_health.py`. Its Telegram pages are built for the parser, because the repository has no saved real page: a change in the real page format is not covered. Nothing was run against the real Telegram page, a real database, a dashboard in a browser or the hosting platform's health check.
+- [ ] Not new, not fixed here: posts can still be skipped while the status is OPERATIONAL in three cases: posts older than 5 minutes after an outage are skipped; a gap is filled with only one extra page, so a very long gap can keep a hole; the restore after a restart stops after 15 pages.
+- [ ] A dashboard that reconnects at the wrong moment after a restart can keep an ended alert until the first OPERATIONAL, under "No live data".
+- [ ] After a restart with only ended alerts, OPERATIONAL goes out one poll (about 3 s) before the empty list.
+- [ ] A live alert that cannot be processed gives DEGRADED for about 90 s. After that the status is OPERATIONAL, although that alert was never shown.
+- [ ] Set the uptime monitor to check the body of `GET /` for `"status": "OPERATIONAL"`, not the HTTP status.
+
+### Push notifications were lost without a trace (2027-01-02)
+
+- Cause: all subscribers shared one VAPID claims dict, so only the first push host got a valid token. Messages had no TTL and no timeout, were sent one at a time inside the polling loop, and one unexpected error stopped all later sends.
+- `push_manager.py`: new claims for each send, TTL 120 s, `Urgency: high`, and 10 sends at once in their own threads. Each wait for the push host has a 10 s limit, and the whole send has a 12 s limit. An error stays with its subscriber: a malformed stored subscription no longer stops the others, and a push host that never finishes its reply no longer holds up other phones. Only 404/410 removes a subscription.
+- `main.py`: push runs in the background, so polling and Telegram do not wait for it. On Ctrl+C it gets 12 seconds to finish. A platform stop (SIGTERM) ends the process at once and skips this, as before.
+- The newest state wins: a broadcast replaces the messages to send, it does not queue a copy. Each phone has one send at a time, and its next message is chosen when a slot is free. An ended event is not sent. New events go before updates of a known event.
+- One push host gets at most 8 of the 10 slots, and 2 until it answers a send or after a timeout. It gets no new sends while 2 or more given-up sends still run (`PUSH_HOST_STUCK` in the log).
+- Hosts that did not answer their last send share 4 slots, so many dead hosts do not hold up the others. From 50 given-up sends on, only hosts that answered before get sends (`PUSH_STUCK_LIMIT`).
+- If the database does not return the subscribers in 5 seconds, the last good list is used. The first read after a start gets 30 seconds and is repeated 3 seconds after each failure while events are active.
+- Log: one `PUSH_FANOUT` line per burst of sends (sent, failed, removed, duration). With a stuck host it comes only when its sends or the events end. Endpoints are not logged.
+- Test: `tests/test_push_delivery.py`.
+- [ ] After deploy, confirm a real push on two phone brands (different push hosts).
+- [ ] After deploy, look in the log for `PUSH_SUB_SKIPPED`: these stored subscriptions are not served, because their address is not in the plain form that browsers give (for example another port than 443).
+- [ ] Several push hosts that answer slowly (about 11 s) can delay the other phones by up to 2 minutes.
+- [ ] A failed send (timeout, 429, 5xx) is tried again only when the alert next changes, not by a timer.
+- [ ] A deploy during an alert can cut off pushes that are being sent (no SIGTERM handler).
+
 ### Missile event clustering: one barrage is one event (2027-01-02)
 
 - Cause: the Telegram channel splits a barrage into many posts. The merge rule used area names that are not in the city data, needed equal guessed origins, and measured center to center.
@@ -49,6 +120,15 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] `AREAS_ADJACENCY` still has names that are not in the city data. Drones and the other categories therefore use the 5 km limit between neighboring areas.
 - [ ] A lone alert with 1 to 3 towns can still get a wrong guessed origin.
 
+### History time filter: exact window (2027-01-02)
+
+- Cause: event `time` is stored as Jerusalem local time, but the filter compared it as text with a UTC time. "Last 1H" returned 3 hours in winter and 4 hours in summer, and date ranges were cut at the wrong hour.
+- `mongo_manager.py`: each stored shape (no offset, `+02:00`, `+03:00`, UTC, with `T` or a space) is compared with limits written in the same shape. The clock change uses `zoneinfo`. Stored data is not changed.
+- A date range means whole Jerusalem days, first and last day included.
+- In the repeated autumn hour a time without an offset has two readings. The event is shown if either one is inside the window.
+- Regression test: `tests/test_history_time_window.py`.
+- [ ] No code creates an index on `time`. Check in Atlas whether one exists.
+
 ### CARTO watermark on maps: moved to Esri tiles (2027-01-02)
 
 - Cause: CARTO basemaps now require an API key and return an "API KEY REQUIRED" tile with HTTP 200, so the tile check did not catch it.
@@ -57,6 +137,16 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - history-fixer, origin-replay and simulator maps use the same Esri layers.
 - [ ] Deploy to Render, then confirm the picture on the first real Kfar Kama alert (Esri access from the Render IP is not tested).
 - [ ] Dashboard `MapViewer.jsx` uses Esri tiles without `maxNativeZoom={16}`; manual zoom above 16 gets the Esri placeholder tile.
+
+### Lint, dead package and tests on every change (2027-01-02)
+
+- Cause: `dashboard/eslint.config.js` had `languageOptions` twice, so the browser globals were lost and lint gave 211 false errors. No workflow ran the tests.
+- `eslint.config.js`: one `languageOptions`; `motion` and `Icon` used only as JSX tags are no longer called unused. The 11 existing React findings are warnings in their 8 files only (baseline at the end of the file).
+- Removed `pikud-haoref-api` from `dashboard/package.json` (not imported in the dashboard). `scripts/alert_relay.js` on the VPS still needs its own install of it.
+- New `.github/workflows/ci.yml`: backend tests, dashboard tests and lint on pull requests and on push to `main`.
+- `version-sync.yml`: the commit message is read from `env`, so a crafted message cannot run commands.
+- Tests: `dashboard/scripts/lintConfig.test.js`, `dashboard/scripts/workflows.test.js`.
+- Removed the last unused names in `App.jsx` and `Sidebar.jsx`; lint passes with 0 errors.
 
 ### Relay outage diagnosis + Telegram relay prototype (2026-11-11)
 
