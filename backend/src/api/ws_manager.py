@@ -27,6 +27,8 @@ class WebSocketManager:
         # After a restart active_events is empty because nothing was read yet, not because
         # there are no alerts. Until the first good read, no empty list is sent.
         self.source_read = False
+        # (active_events object, events) of the last multi_alert broadcast, reused on connect.
+        self._last_alert_list = (None, [])
 
         self.cors = aiohttp_cors.setup(self.app, defaults={
             origin: aiohttp_cors.ResourceOptions(
@@ -147,10 +149,14 @@ class WebSocketManager:
         while built_from is not self.active_events:
             # Rebuild if the alerts changed meanwhile: a newer list is then already broadcast.
             built_from = self.active_events
-            events_list = (
-                await build_merged_payloads(built_from, self.engine, threshold_km=15)
-                if built_from else []
-            )
+            broadcast_from, broadcast_list = self._last_alert_list
+            if not built_from:
+                events_list = []
+            elif broadcast_from is built_from:
+                # A build is slow in a barrage, and many dashboards can connect together.
+                events_list = broadcast_list
+            else:
+                events_list = await build_merged_payloads(built_from, self.engine, threshold_km=15)
         if events_list or self.source_read:
             await ws.send_str(json.dumps({
                 "type": "multi_alert",
@@ -214,6 +220,8 @@ class WebSocketManager:
             return web.json_response({"error": str(e)}, status=500)
 
     async def broadcast(self, data):
+        if data.get("type") == "multi_alert":
+            self._last_alert_list = (self.active_events, data["events"])
         first_read = (
             not self.source_read
             and data.get("type") == "health_status"
