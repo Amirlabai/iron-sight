@@ -1,10 +1,11 @@
 import logging
 from datetime import date, datetime, timedelta, timezone
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import UpdateOne
 from src.utils.config import (
     MONGO_URI, DB_NAME, COLLECTION_SALVO, COLLECTION_DRONE,
     COLLECTION_INFILTRATION, COLLECTION_SEISMIC, COLLECTION_NEWSFLASH,
-    COLLECTION_LOGS, COLLECTION_PUSH, TIMEZONE,
+    COLLECTION_LOGS, COLLECTION_POSTS, COLLECTION_PUSH, POST_RETENTION_DAYS, TIMEZONE,
 )
 
 logger = logging.getLogger("IronSightBackend")
@@ -135,6 +136,33 @@ class MongoManager:
         self.event_logs = self.db[COLLECTION_LOGS] if self.db is not None else None
         self.push_subscriptions = self.db[COLLECTION_PUSH] if self.db is not None else None
         self._push_indexes_ensured = False
+        self.telegram_posts = self.db[COLLECTION_POSTS] if self.db is not None else None
+        self._post_index_ensured = False
+
+    async def save_posts(self, channel, posts):
+        """Store original channel posts [(id, text, posted_at)]. Raises on failure.
+
+        posted_at must stay a datetime: MongoDB never expires a text date.
+        """
+        if self.telegram_posts is None or not posts:
+            return
+        received_at = datetime.now(timezone.utc)
+        await self.telegram_posts.bulk_write([
+            UpdateOne(
+                {"_id": f"{channel}/{pid}"},
+                {"$setOnInsert": {
+                    "channel": channel, "post_id": pid, "text": text,
+                    "posted_at": posted_at, "received_at": received_at,
+                }},
+                upsert=True,
+            )
+            for pid, text, posted_at in posts
+        ], ordered=False)
+        if not self._post_index_ensured:
+            await self.telegram_posts.create_index(
+                "posted_at", expireAfterSeconds=POST_RETENTION_DAYS * 86400
+            )
+            self._post_index_ensured = True
 
     async def ensure_push_indexes(self):
         if self._push_indexes_ensured or self.push_subscriptions is None:
