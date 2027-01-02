@@ -46,6 +46,6 @@ html[data-theme='light'] .part-stopped__title {
 }
 
 /* The live alert line covers the bottom of the sheet on a phone. */
-.list-stopped {
+.sidebar.list-stopped {
     padding-bottom: calc(var(--live-alert-line-h, 0px) + 24px);
 }
