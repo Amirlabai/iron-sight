@@ -20,7 +20,7 @@ The frontend for **Iron Sight** is a high-performance, mobile-hardened React app
     - **Mission Stats**: Real-time counts of active clusters and target zones.
     - **Control Panel**: Filter by threat category, timeframe, and cluster-merging preference.
 - **Mobile shell (≤1024px)**:
-    - **Collapsed:** drag pill only — no tabs in peek; drag up to open LIVE | HISTORY | SANDBOX.
+    - **Collapsed:** sheet fully hidden; the arrow button or the live alert line opens it (LIVE | HISTORY).
     - **Header:** 45px logo/status row; Jerusalem clock floats below the bar on the map.
     - **Sheet:** `position: fixed` to viewport bottom; collapse offset measured from DOM (see spec).
 - **Audio Engine**: Directional alert sounds for different threat categories (Missiles, Drones, Infiltrations).

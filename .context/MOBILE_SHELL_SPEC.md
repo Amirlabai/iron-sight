@@ -20,7 +20,7 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 | `MOBILE_SIDEBAR_HEIGHT_RATIO` | `0.6` | same |
 | `MOBILE_SIDEBAR_PEEK_PX` | `44` (not used) | same |
 | CSS `--mobile-sheet-peek` | Always `0px` | `layout.css`, `Sidebar.jsx` |
-| CSS `--live-alert-dock-h` | Measured height of the live alert line plus the cookie notice; `0px` without a live alert | `layout.css`, `LiveAlertDock.jsx` |
+| CSS `--live-alert-line-h` | Measured height of the live alert line; `0px` without a live alert | `layout.css`, `LiveAlertLine.jsx` |
 
 **Do not** use a separate `768px` breakpoint for shell behavior without unifying JS + CSS (see `REVIEW-STATUS.md` → `breakpoint-1024-768`).
 
@@ -37,18 +37,21 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 
 ### Live alert line
 
-- `LiveAlertDock.jsx`: while there is at least one live event, a button at the bottom edge says type, number of towns and minutes since the start. Words: `utils/liveAlertLine.js`.
-- It goes away **only** when the list of live events is empty. Not on a timer, not when data is stale, not in archive/timeframe, not when the sheet is open.
-- **Several alerts:** every type is named, most dangerous first, and long text wraps; do not shorten it. Towns are counted once over all alerts. Time is `latest ..., first ...`.
-- **Time:** from the event `time`. A time without an offset is Israel time, also on a phone abroad.
+- `LiveAlertLine.jsx`: while there is at least one live event, a button at the bottom edge says type, number of towns and the event time. Words: `utils/liveAlertLine.js`. Example: `GAZA SALVO`, `3 towns | 13:57 (3 min ago)`.
+- It goes away **only** when the list of live events is empty. Not on a timer, not when data is stale, not in archive/timeframe, not when the sheet is open, not because one event is odd (then it says `ALERT`).
+- **Several alerts:** every type is named, most dangerous first, and long text wraps; do not shorten it. Towns are counted once over all alerts. Only the newest event time is shown.
+- **Time:** the event `time`, in Israel time, as on the card in the sheet. **Do not** write "started", "first" or "latest": the server sets this time to the newest alert when alerts merge, and keeps the old time when the same alert comes back with more towns.
+- **Minutes:** only a helper. They are left out when the phone clock must be wrong (event more than 1 minute in the future or more than 3 hours old).
+- **Simulation:** an event with `is_simulation: true` gets `(SIMULATION EXERCISE)` after its name. Real alerts come first and never get the mark.
 - **No live data:** the line stays and adds `NOT LIVE: LAST KNOWN STATE`.
-- **Tap:** opens the sheet on the LIVE tab. It does not leave archive/timeframe.
-- **Nothing covers it:** the line and the cookie notice share one fixed container (line on top). Its height is `--live-alert-dock-h`; the arrow button, high contrast, CENTER, map controls, RETURN TO LIVE and the sheet content move up by it. New fixed items at the bottom must use it too.
+- **Tap:** opens the sheet on the LIVE tab. In archive/timeframe it first returns to live, so map, counters and list show the same alert.
+- **Nothing covers it:** its measured height is `--live-alert-line-h`; the arrow button, high contrast, CENTER, map controls, RETURN TO LIVE and the sheet content move up by it. New fixed items at the bottom must use it too.
 
-### Setup wizard and settings during an alert
+### What waits during an alert
 
-- The setup wizard does not open while a live event exists (also on desktop). If it is already open it is hidden, and comes back at the same step when there are no live events.
-- Settings that the user opened stay open and end above the line. A tap on the line hides them until the sheet is closed; typed values are kept.
+- **Cookie notice:** on a phone it is not shown while the line is shown; it comes after. Nothing is loaded before Accept. Desktop shows it at once.
+- **Setup wizard:** does not open while a live event exists (also on desktop), and on a phone not while the sheet is open. If it is already open it is hidden, and comes back at the same step.
+- **Settings** that the user opened stay open and end above the line. A tap on the line hides them until the sheet is closed; typed values are kept, and Escape does not close them while hidden.
 
 ### DOM order (sidebar)
 
@@ -73,7 +76,7 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 
 ### Sheet edges
 
-- Sidebar `padding-bottom: 0`; only `.tab-content` has bottom padding, equal to `--live-alert-dock-h`.
+- Sidebar `padding-bottom: 0`; only `.tab-content` has bottom padding, equal to `--live-alert-line-h`.
 - Sheet `border-top` separates map from panel; avoid extra bottom padding on `.sidebar`.
 
 ### Desktop sidebar
@@ -140,7 +143,7 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 ## Return to live (mobile archive/timeframe)
 
 - Header button hidden ≤1024px; fixed `.sidebar-return-live` bar at the bottom, above the live alert line if there is one.
-- `bottom: calc(var(--mobile-sheet-peek) + max(env(safe-area-inset-bottom), var(--live-alert-dock-h)) + 8px)`.
+- `bottom: calc(var(--mobile-sheet-peek) + max(env(safe-area-inset-bottom), var(--live-alert-line-h)) + 8px)`.
 
 ---
 
@@ -149,7 +152,7 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 | Concern | Primary files |
 |---------|----------------|
 | Sheet peek / drag | `Sidebar.jsx`, `layout.css` (mobile block), `constants.js` |
-| Live alert line | `LiveAlertDock.jsx`, `LiveAlertDock.css`, `liveAlertLine.js`, `layout.css` (mobile block), `App.jsx` |
+| Live alert line | `LiveAlertLine.jsx`, `LiveAlertLine.css`, `liveAlertLine.js`, `layout.css` (mobile block), `App.jsx` |
 | Header / clock | `layout.css` (shell), `App.css` (clock typography), `App.jsx` |
 | Boot / WS | `TacticalProvider.jsx`, `App.jsx` |
 | PWA colors | `vite.config.js`, `index.html` |
