@@ -1,7 +1,6 @@
 import React from 'react';
 import { ChevronUp, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { useTactical } from '../../context/TacticalContext';
-import { useMobileLayout } from '../../hooks/useMobileLayout';
 import { CATEGORY_COLORS } from '../../utils/constants';
 import { describeLiveAlerts } from '../../utils/liveAlertLine';
 import { FEED_NO_DATA } from '../../utils/liveFeed';
