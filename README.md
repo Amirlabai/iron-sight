@@ -61,6 +61,19 @@ npm run dev
 ```
 *The dashboard will be available at http://localhost:5173.*
 
+### 3. Checks
+`.github/workflows/ci.yml` runs these on every pull request and on every push to `main` (Python 3.12, Node 22). To run them locally:
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest tests/
+
+cd ../dashboard
+npm ci
+npx vitest run
+npx eslint .
+```
+
 **Production URL:** [Live Israel alert map — Iron Sight](https://iron-sight-drab.vercel.app/)
 
 Optional env in `dashboard/.env` (see `dashboard/.env.example`):

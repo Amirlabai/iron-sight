@@ -39,6 +39,16 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] Deploy to Render, then confirm the picture on the first real Kfar Kama alert (Esri access from the Render IP is not tested).
 - [ ] Dashboard `MapViewer.jsx` uses Esri tiles without `maxNativeZoom={16}`; manual zoom above 16 gets the Esri placeholder tile.
 
+### Lint, dead package and tests on every change (2027-01-02)
+
+- Cause: `dashboard/eslint.config.js` had `languageOptions` twice, so the browser globals were lost and lint gave 211 false errors. No workflow ran the tests.
+- `eslint.config.js`: one `languageOptions`; `motion` and `Icon` used only as JSX tags are no longer called unused. The 11 existing React findings are warnings in their 8 files only (baseline at the end of the file).
+- Removed `pikud-haoref-api` from `dashboard/package.json` (not imported in the dashboard). `scripts/alert_relay.js` on the VPS still needs its own install of it.
+- New `.github/workflows/ci.yml`: backend tests, dashboard tests and lint on pull requests and on push to `main`.
+- `version-sync.yml`: the commit message is read from `env`, so a crafted message cannot run commands.
+- Tests: `dashboard/scripts/lintConfig.test.js`, `dashboard/scripts/workflows.test.js`.
+- [ ] Lint fails until the last unused names in `App.jsx` and `Sidebar.jsx` are removed.
+
 ### Relay outage diagnosis + Telegram relay prototype (2026-11-11)
 
 - VPS relay (`63.250.61.251`) `/health` OK but `/alerts` 500: HFC API returns 403 to the Kamatera IP. Same `alert_relay.js` from a home Israeli connection returns 200 — block is per-IP, not code.
