@@ -25,8 +25,9 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - `main.py`: push runs in the background, so polling and Telegram do not wait for it. On Ctrl+C it gets 12 seconds to finish. A platform stop (SIGTERM) ends the process at once and skips this, as before.
 - The newest state wins: a broadcast replaces the messages to send, it does not queue a copy. Each phone has one send at a time, and its next message is chosen when a slot is free. An ended event is not sent. New events go before updates of a known event.
 - One push host gets at most 8 of the 10 slots, and 2 until it answers a send or after a timeout. It gets no new sends while 2 or more given-up sends still run (`PUSH_HOST_STUCK` in the log).
-- If the database does not return the subscribers in 5 seconds, the last good list is used. The first read after a start gets 30 seconds and is repeated every 3 seconds while events are active.
-- Log: one `PUSH_FANOUT` line per burst of sends (sent, failed, removed, duration). Endpoints are not logged.
+- Hosts that did not answer their last send share 4 slots, so many dead hosts do not hold up the others. From 50 given-up sends on, only hosts that answered before get sends (`PUSH_STUCK_LIMIT`).
+- If the database does not return the subscribers in 5 seconds, the last good list is used. The first read after a start gets 30 seconds and is repeated 3 seconds after each failure while events are active.
+- Log: one `PUSH_FANOUT` line per burst of sends (sent, failed, removed, duration). With a stuck host it comes only when its sends or the events end. Endpoints are not logged.
 - Test: `tests/test_push_delivery.py`.
 - [ ] After deploy, confirm a real push on two phone brands (different push hosts).
 - [ ] A failed send (timeout, 429, 5xx) is tried again only when the alert next changes, not by a timer.
