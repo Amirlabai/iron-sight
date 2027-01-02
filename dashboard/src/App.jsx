@@ -15,10 +15,12 @@ import { useTactical } from './context/TacticalContext';
 import MapViewer from './components/Map/MapViewer';
 import Sidebar from './components/Sidebar/Sidebar';
 import NoLiveDataBanner from './components/LiveData/NoLiveDataBanner';
+import LiveAlertDock from './components/LiveData/LiveAlertDock';
 import TacticalClock from './components/Header/TacticalClock';
 import { useMobileLayout } from './hooks/useMobileLayout';
 import { useCookieConsent } from './hooks/useCookieConsent';
 import { agentDebugLogThrottled } from './utils/agentDebugLog';
+import { isWizardAllowed } from './utils/liveAlertLine';
 import { FEED_NO_DATA } from './utils/liveFeed';
 import {
   getLiveStatusPillAriaLabel,
@@ -75,6 +77,7 @@ function TacticalDashboard() {
     isLightMode,
     toggleThemeMode,
     liveFeed,
+    handleTabChange,
   } = useTactical();
 
   const {
@@ -96,11 +99,28 @@ function TacticalDashboard() {
   const iconSize = isMobile ? 18 : 20;
   const statusCompact = isMobile;
 
+  const wizardAllowed = isWizardAllowed(liveEvents);
+
   React.useEffect(() => {
-    if (shouldShowAlertWizard(isReady, alertPrefs)) {
+    if (wizardAllowed && shouldShowAlertWizard(isReady, alertPrefs)) {
       openWizard();
     }
-  }, [isReady, alertPrefs.complete, alertPrefs.wizardDismissed, openWizard]);
+  }, [wizardAllowed, isReady, alertPrefs.complete, alertPrefs.wizardDismissed, openWizard]);
+
+  // A tap on the live alert line puts open settings aside (still mounted, nothing is lost)
+  // until the sheet is closed again.
+  const [settingsAside, setSettingsAside] = React.useState(false);
+
+  const openSettings = () => {
+    setSettingsAside(false);
+    openPreferencesPanel();
+  };
+
+  const openLiveAlerts = () => {
+    setSettingsAside(true);
+    handleTabChange('live');
+    setIsSidebarExpanded(true);
+  };
 
   React.useEffect(() => {
     if (typeof PerformanceObserver === 'undefined') return undefined;
@@ -155,7 +175,7 @@ function TacticalDashboard() {
                 isMobile={isMobile}
                 iconSize={iconSize}
                 prefsActive={alertPrefs.scope !== 'all'}
-                onOpenPreferences={openPreferencesPanel}
+                onOpenPreferences={openSettings}
                 isLightMode={isLightMode}
                 onToggleThemeMode={toggleThemeMode}
               />
@@ -212,26 +232,31 @@ function TacticalDashboard() {
           </button>
         )}
 
+        {/* Hidden, not closed, when an alert starts: it comes back at the same step. */}
         {showWizard && (
-          <AlertPreferencesWizard
-            prefs={alertPrefs}
-            onSkip={skipOnboarding}
-            requestNotificationPermission={requestNotificationPermission}
-            requestGeolocation={requestGeolocation}
-            completeOnboarding={completeOnboarding}
-          />
+          <div hidden={!wizardAllowed}>
+            <AlertPreferencesWizard
+              prefs={alertPrefs}
+              onSkip={wizardAllowed ? skipOnboarding : undefined}
+              requestNotificationPermission={requestNotificationPermission}
+              requestGeolocation={requestGeolocation}
+              completeOnboarding={completeOnboarding}
+            />
+          </div>
         )}
 
         {showPreferencesPanel && (
-          <AlertPreferencesPanel
-            prefs={alertPrefs}
-            onClose={closePreferencesPanel}
-            setPrefs={setPrefs}
-            flushPersistPrefs={flushPersistPrefs}
-            requestNotificationPermission={requestNotificationPermission}
-            requestGeolocation={requestGeolocation}
-            syncPushFromPrefs={syncPushFromPrefs}
-          />
+          <div hidden={settingsAside && isSidebarExpanded}>
+            <AlertPreferencesPanel
+              prefs={alertPrefs}
+              onClose={closePreferencesPanel}
+              setPrefs={setPrefs}
+              flushPersistPrefs={flushPersistPrefs}
+              requestNotificationPermission={requestNotificationPermission}
+              requestGeolocation={requestGeolocation}
+              syncPushFromPrefs={syncPushFromPrefs}
+            />
+          </div>
         )}
 
         {!isReady && <SplashScreen progress={loadingProgress} />}
@@ -265,11 +290,13 @@ function TacticalDashboard() {
       )}
       <AccessibilityToolbar />
 
-      <CookieNotice
-        show={showBanner}
-        onAccept={acceptCookies}
-        onEssentialOnly={dismissCookies}
-      />
+      <LiveAlertDock onOpen={openLiveAlerts}>
+        <CookieNotice
+          show={showBanner}
+          onAccept={acceptCookies}
+          onEssentialOnly={dismissCookies}
+        />
+      </LiveAlertDock>
       {cookieAccepted ? <Analytics /> : null}
     </>
   );
