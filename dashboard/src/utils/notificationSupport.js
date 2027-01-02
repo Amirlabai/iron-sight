@@ -27,7 +27,7 @@ export function getNotificationSupport(win = globalThis.window) {
 
 export const NOTIFICATION_SUPPORT_TEXT = {
   'ios-install':
-    'On iPhone and iPad, notifications only work from the Home Screen. In Safari, tap Share, then Add to Home Screen. Open Iron Sight from there and turn notifications on.',
+    'On iPhone and iPad (iOS 16.4 or later), notifications only work from the Home Screen. Open this page in Safari, tap Share, then Add to Home Screen. Open Iron Sight from there and turn notifications on.',
   unsupported:
     'This browser does not support notifications, so Iron Sight can only warn you while it is open.',
 };
