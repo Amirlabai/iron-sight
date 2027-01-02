@@ -104,15 +104,10 @@ function useScopedNotifications(liveEvents, alertPrefs) {
       const key = buildAlertNotifyKey(event);
       if (!lruAdd(NOTIFIED_KEYS, key)) return;
 
-      let match = true; // an alert that cannot be judged is shown
-      try {
-        match = matchesAlertScope(alertPrefs?.location, event, {
-          scope: alertPrefs?.scope || 'all',
-          radiusKm: alertPrefs?.radiusKm,
-        });
-      } catch (err) {
-        console.warn('Alert scope check failed:', err);
-      }
+      const match = matchesAlertScope(alertPrefs?.location, event, {
+        scope: alertPrefs?.scope || 'all',
+        radiusKm: alertPrefs?.radiusKm,
+      });
       if (match && document.hidden) showAlertNotification(event);
     });
   }, [liveEvents, alertPrefs]);

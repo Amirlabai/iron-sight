@@ -3,33 +3,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-vi.mock('./mapGeometry.js', () => {
-  function getEventTargetPoints(event) {
-    if (!event) return [];
-    const points = [];
-    const seen = new Set();
-    const add = (coord) => {
-      if (!coord || coord.length < 2) return;
-      const key = `${coord[0].toFixed(5)},${coord[1].toFixed(5)}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      points.push([coord[0], coord[1]]);
-    };
-    for (const cluster of event.clusters || []) {
-      if (cluster.hull?.length >= 2) cluster.hull.forEach(add);
-      for (const city of cluster.cities || []) {
-        if (city && typeof city === 'object') add(city.coords);
-      }
-      add(cluster.centroid);
-    }
-    for (const c of event.all_cities || []) {
-      if (!Array.isArray(c)) add(c.coords);
-    }
-    return points;
-  }
-  return { getEventTargetPoints };
-});
-
 vi.mock('./geoUtils.js', async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -140,10 +113,31 @@ describe('matchesAlertScope', () => {
     expect(matchesAlertScope([0, 0], ev, {})).toBe(true);
   });
 
-  it('should return false for radius scope when no target points exist', async () => {
-    await resetGetDistanceToActual();
-    const ev = { id: 'x', category: 'missiles', clusters: [], all_cities: [] };
-    expect(matchesAlertScope([32.0, 34.0], ev, { scope: 'radius' })).toBe(false);
+  describe('an alert whose distance cannot be judged matches', () => {
+    const FAR = [33.2, 35.6];
+    const NEAR = [32.0, 34.0];
+    const city = (coords) => ({ name: 'A', coords });
+    it.each([
+      ['no coordinates at all', { clusters: [], all_cities: [] }],
+      ['only text coordinates', { all_cities: [city(['x', 'y'])] }],
+      ['empty numbers', { all_cities: [city([null, null])] }],
+      ['one unreadable town among far towns', { all_cities: [city(FAR), city([null, 34])] }],
+      ['an unreadable hull next to a far town', { clusters: [{ hull: [null, null, null] }], all_cities: [city(FAR)] }],
+      ['towns that are not a list', { all_cities: 7 }],
+    ])('%s', (_, fields) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const event = { id: 'x', category: 'missiles', ...fields };
+      expect(matchesAlertScope(NEAR, event, { scope: 'radius', radiusKm: 10 })).toBe(true);
+      expect(matchesAlertScope(NEAR, event, { scope: 'exact' })).toBe(true);
+      expect(matchesAlertScope(NEAR, { ...event, category: 'newsFlash' }, { scope: 'radius' })).toBe(false);
+      vi.mocked(console.warn).mockRestore();
+    });
+
+    it('a far alert with readable coordinates still does not match', () => {
+      const event = { id: 'x', category: 'missiles', all_cities: [city(FAR), 'Metula'] };
+      expect(matchesAlertScope(NEAR, event, { scope: 'radius', radiusKm: 10 })).toBe(false);
+      expect(matchesAlertScope(NEAR, event, { scope: 'exact' })).toBe(false);
+    });
   });
 
   it('should return true for radius scope when distance is within default radius and radiusKm is undefined', async () => {

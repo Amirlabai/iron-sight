@@ -38,13 +38,23 @@ export function resolveOriginPinCoords(origin, trajectory = null) {
   return null;
 }
 
-/** Collect [lat, lng] from threat footprint geometry */
-export function getEventTargetPoints(event) {
-  if (!event) return [];
+const isLatLng = (coord) => Number.isFinite(coord?.[0]) && Number.isFinite(coord?.[1]);
+
+/**
+ * Collect [lat, lng] from threat footprint geometry. A coordinate that is not a pair of numbers
+ * is skipped and sets `unreadable`: the event may also reach places that are not in `points`.
+ */
+export function readEventPoints(event) {
   const points = [];
+  let unreadable = false;
+  if (!event) return { points, unreadable };
   const seen = new Set();
   const add = (coord) => {
     if (!coord || coord.length < 2) return;
+    if (!isLatLng(coord)) {
+      unreadable = true;
+      return;
+    }
     const key = `${coord[0].toFixed(5)},${coord[1].toFixed(5)}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -52,21 +62,26 @@ export function getEventTargetPoints(event) {
   };
 
   for (const cluster of event.clusters || []) {
-    if (cluster.hull?.length >= 2) {
-      cluster.hull.forEach(add);
+    if (cluster?.hull?.length >= 2) {
+      // A hole in the outline is unreadable; a town without coordinates is only not known.
+      cluster.hull.forEach((vertex) => add(vertex ?? [null, null]));
     }
-    for (const city of cluster.cities || []) {
-      add(city.coords);
+    for (const city of cluster?.cities || []) {
+      add(city?.coords);
     }
-    add(cluster.centroid);
+    add(cluster?.centroid);
   }
 
   for (const c of event.all_cities || []) {
     if (Array.isArray(c)) continue;
-    add(c.coords);
+    add(c?.coords);
   }
 
-  return points;
+  return { points, unreadable };
+}
+
+export function getEventTargetPoints(event) {
+  return readEventPoints(event).points;
 }
 
 /**
@@ -131,17 +146,15 @@ export function calculateBestMapConfig(events, mapZoomLevels = null) {
       return { center: ISRAEL_CENTER, zoom: overviewZoom, ...base };
     }
 
+    const hasPath = isLatLng(bestTraj.origin_coords) && isLatLng(bestTraj.target_coords);
     return {
-      center: [
-        (bestTraj.origin_coords[0] + bestTraj.target_coords[0]) / 2,
-        (bestTraj.origin_coords[1] + bestTraj.target_coords[1]) / 2,
-      ],
+      center: hasPath ? getCentroid([bestTraj.origin_coords, bestTraj.target_coords]) : ISRAEL_CENTER,
       zoom: minZoom,
       ...base,
     };
   }
 
-  const withCenter = events.find((e) => e.center);
+  const withCenter = events.find((e) => isLatLng(e?.center));
   if (withCenter) {
     return {
       center: withCenter.center,

@@ -15,17 +15,6 @@ await vi.hoisted(async () => {
   });
 });
 
-vi.mock('../utils/alertMatching', async (importOriginal) => {
-  const real = await importOriginal();
-  return {
-    ...real,
-    matchesAlertScope: (location, event, prefs) => {
-      if (event.id === 'odd-1') throw new TypeError('bad hull');
-      return real.matchesAlertScope(location, event, prefs);
-    },
-  };
-});
-
 const alertEvent = (id) => ({
   id,
   title: 'Missiles',
@@ -50,9 +39,10 @@ const mount = () => {
   root = createRoot(document.body.appendChild(document.createElement('div')));
   return act(async () => root.render(<TacticalProvider><AlertList /></TacticalProvider>));
 };
-const receiveAlerts = (...ids) => act(async () => {
-  socket.onmessage({ data: JSON.stringify({ type: 'multi_alert', events: ids.map(alertEvent) }) });
+const receiveEvents = (...events) => act(async () => {
+  socket.onmessage({ data: JSON.stringify({ type: 'multi_alert', events }) });
 });
+const receiveAlerts = (...ids) => receiveEvents(...ids.map(alertEvent));
 const setHidden = (hidden) => Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
 const setWorker = (container) => Object.defineProperty(navigator, 'serviceWorker', {
   value: container, configurable: true,
@@ -150,9 +140,20 @@ describe('alert while the page is hidden', () => {
     expect(show).not.toHaveBeenCalled();
   });
 
-  it('shows an alert whose area cannot be checked', async () => {
-    await receiveAlerts('odd-1');
-    expect(document.body.textContent).toBe('odd-1');
+  it.each(['all', 'radius', 'exact'])('alerts for an event with unreadable coordinates, scope %s', async (scope) => {
+    await act(async () => root.unmount());
+    localStorage.setItem('iron_sight_prefs_ui', JSON.stringify({
+      scope, radiusKm: 10, geoPermission: 'granted', location: [33.2, 35.6],
+    }));
+    await mount();
+    await receiveEvents({
+      ...alertEvent(`odd-${scope}`),
+      all_cities: [{ name: 'Sderot', coords: ['x', 'y'] }],
+      clusters: [{ hull: [['x', 'y'], [null, null], null], centroid: 'x' }],
+      trajectories: [{ origin: 'Gaza', origin_coords: null, target_coords: ['x', 'y'] }],
+    });
+    expect(document.body.textContent).toBe(`odd-${scope}`);
+    expect(played).toBe(1);
     expect(show).toHaveBeenCalledOnce();
   });
 });
