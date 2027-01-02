@@ -14,7 +14,7 @@ import {
   mergeMapZoomLevels,
   parseZoomDraft,
 } from '../../utils/mapZoomLevels';
-import { effectiveScope, geoErrorText, scopeNeedsLocation } from '../../utils/locationStatus';
+import { effectiveScope, geoErrorText } from '../../utils/locationStatus';
 import { getNotificationSupport, NOTIFICATION_SUPPORT_TEXT } from '../../utils/notificationSupport';
 import PreferenceSwitch from './PreferenceSwitch';
 import './AlertPreferencesPanel.css';
@@ -33,8 +33,6 @@ export default function AlertPreferencesPanel({
 }) {
   const overlayRef = useRef(null);
   const [busy, setBusy] = useState(false);
-  const [scopeWasReset, setScopeWasReset] = useState(false);
-  const [syncFailed, setSyncFailed] = useState(false);
   const syncTimerRef = useRef(null);
   const pendingSyncRef = useRef(null);
   const zoomKeys = useMemo(() => getAllMapZoomLevelKeys(), []);
@@ -63,12 +61,11 @@ export default function AlertPreferencesPanel({
   }, [prefs.mapZoomLevels, setPrefs, zoomKeys, levelsToDraftStrings]);
 
   const syncNow = useCallback(
-    async (values) => {
+    (values) => {
       const merged = { ...pendingSyncRef.current, ...values };
       clearTimeout(syncTimerRef.current);
       pendingSyncRef.current = null;
-      const result = await syncPushFromPrefs?.(merged);
-      setSyncFailed(Boolean(result && !result.ok));
+      syncPushFromPrefs?.(merged);
     },
     [syncPushFromPrefs],
   );
@@ -99,7 +96,7 @@ export default function AlertPreferencesPanel({
   const geoGranted = prefs.geoPermission === 'granted';
   const locationNote =
     geoErrorText(prefs.geoError) ||
-    (scopeWasReset ? 'Location is off, so your alert scope is now All alerts.' : '');
+    (prefs.scopeReset ? 'Location is off, so your alert scope is now All alerts.' : '');
 
   const handleNotifyToggle = async (on) => {
     if (!on) return;
@@ -111,12 +108,11 @@ export default function AlertPreferencesPanel({
 
   const handleGeoToggle = async (on) => {
     setBusy(true);
-    setScopeWasReset(!on && scopeNeedsLocation(prefs.scope));
     if (on) {
       await requestGeolocation();
     } else {
       setPrefs(
-        { geoPermission: 'denied', geoError: null, scope: 'all', location: null, locationUpdatedAt: null },
+        { geoPermission: 'denied', geoError: null, location: null, locationUpdatedAt: null },
         { includeLocation: true },
       );
     }
@@ -307,7 +303,7 @@ export default function AlertPreferencesPanel({
             <div className="alert-prefs-panel__label" id="pref-scope-label">
               <strong>Alert scope</strong>
               <small>Which threats trigger sound and push</small>
-              {syncFailed ? (
+              {notifyGranted && prefs.pushOutOfDate ? (
                 <>
                   <small className="alert-prefs-panel__hint" role="alert">
                     Background alerts were not updated and may still use your earlier settings.
