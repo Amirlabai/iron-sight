@@ -22,6 +22,7 @@ from src.core.relay_ingest import ingest_relay_batch
 from src.api.ws_manager import WebSocketManager
 from src.services.push_manager import PushManager
 from src.services.telegram_notifier import TelegramNotifier
+from src.services.post_archive import PostArchive
 from src.services.telegram_source import TelegramAlertSource
 from src.utils.kfar_kama import collect_active_track_ids
 from src.utils.cluster_utils import build_merged_payloads
@@ -106,12 +107,13 @@ async def main():
             "version": VERSION,
         })
 
-    tg_source = None
+    tg_source = post_archive = None
     if ALERT_SOURCE == "telegram":
         tg_source = TelegramAlertSource(
             TELEGRAM_ALERT_CHANNEL, poll_seconds=TELEGRAM_POLL_SECONDS, tz=TIMEZONE,
             restore_window=INACTIVITY_TIMEOUT,
         )
+        post_archive = PostArchive(tg_source, db)
         logger.info(f"ALERT_SOURCE: telegram channel={TELEGRAM_ALERT_CHANNEL} poll={TELEGRAM_POLL_SECONDS}s")
 
     try:
@@ -131,6 +133,7 @@ async def main():
 
                     if tg_source is not None:
                         alerts = await tg_source.poll(session)
+                        post_archive.flush()  # background task, does not wait
                         await handle_batch(alerts, tg_source.healthy, "LIVE")
                         await asyncio.sleep(POLL_INTERVAL)
                         continue

@@ -9,6 +9,7 @@ from datetime import datetime
 import numpy as np
 
 from src.utils.cluster_utils import group_events
+from src.utils.config import WARNING_MEMORY_S
 from src.utils.text_utils import standardize_name
 
 logger = logging.getLogger("IronSightTerminal")
@@ -20,6 +21,7 @@ class EventStore:
     def __init__(self):
         self._stubs = {}
         self._masters = {}
+        self._warnings = {}  # warning id -> {"time", "seen", "towns"}; outlives its stub
         self._view_cache = None
         self._merge_cache_hash = None
         self._merge_cache_payloads = None
@@ -80,6 +82,31 @@ class EventStore:
             s["category"] == "newsFlash" and s["end_time"] is None
             for s in self._stubs.values()
         )
+
+    def remember_warning(self, warning_id, towns, at):
+        """Remember the towns of an early warning. A repeated poll changes nothing."""
+        self._warnings = {
+            k: w for k, w in self._warnings.items() if at - w["time"] <= WARNING_MEMORY_S
+        }
+        warning = self._warnings.setdefault(
+            warning_id, {"time": at, "seen": set(), "towns": set()}
+        )
+        new = {standardize_name(t) for t in towns} - warning["seen"]
+        warning["seen"] |= new
+        warning["towns"] |= new
+
+    def was_warned(self, towns, at):
+        """True if an early warning named one of the towns within WARNING_MEMORY_S."""
+        names = {standardize_name(t) for t in towns}
+        return any(
+            at - w["time"] <= WARNING_MEMORY_S and names & w["towns"]
+            for w in self._warnings.values()
+        )
+
+    def forget_warnings(self, std_names=None):
+        """An all-clear ends the warning of its towns. None: all towns."""
+        for warning in self._warnings.values():
+            warning["towns"] = warning["towns"] - std_names if std_names is not None else set()
 
     def _build_view(self):
         view = {}

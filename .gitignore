@@ -28,6 +28,7 @@ docs/GOOGLE_SEARCH_CONSOLE_SETUP.md
 
 # Agent scratch (repo root)
 /backend/scratch/
+/backend/replays/
 /check_sidebar_logic*.py
 /patch_*.py
 /tmp_*
