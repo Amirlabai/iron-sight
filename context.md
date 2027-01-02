@@ -65,6 +65,7 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 | Path | Role |
 |------|------|
 | `context/TacticalProvider.jsx` | Global state, WS lifecycle, audio |
+| `utils/liveFeed.js`, `hooks/useLiveFeed.js` | Live / connecting / no-live-data state |
 | `utils/constants.js` | Env, WS URLs, colors, geodata |
 | `components/Map/MapViewer.jsx` | Leaflet container |
 | `components/Map/ThreatOverlay.jsx` | Clusters, trajectories, boundaries |

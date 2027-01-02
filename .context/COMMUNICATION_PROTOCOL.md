@@ -25,8 +25,11 @@ Distributing strategic intelligence to the dashboard via WebSockets.
 
 *   **Endpoint**: `WS /ws`
 *   **Message Types**:
-    *   `health_status`: Connection health and relay availability.
+    *   `health_status`: Connection health and relay availability. Sent after each poll of the alert source. `status` is `OPERATIONAL` or `DEGRADED`; also `upstream_source`, `timestamp`, `version`. It is the heartbeat: the dashboard shows "NO LIVE DATA" when the socket is closed, when the status is not `OPERATIONAL`, or when no `health_status` arrives for 15 s (measured with the device clock at arrival, not with `timestamp`).
+    *   `multi_alert`: `{ "events": [...] }`, the full list of active alerts. The dashboard replaces its list with it; an empty list means no active alerts.
     *   `alert`: Unified strategic threat analysis.
+*   **On connect** the server sends `multi_alert` first, always, also with an empty list, then `history_sync`. An alert that ended while a client was away is thus removed.
+    *   An empty first list can also come from a server that restarted and has not read its alert source yet. The dashboard therefore keeps its old alerts, with the warning, until the first `OPERATIONAL` `health_status` of that connection.
 *   **Alert Object**:
     *   `id`: Current active ID.
     *   `all_cities`: Array of mapping objects (Name + Lat/Lon).

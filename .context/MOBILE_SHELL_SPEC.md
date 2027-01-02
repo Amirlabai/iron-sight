@@ -80,6 +80,11 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 - Sits **below** the 45px bar, overlaying the map — **not** inside the bar.
 - Chip chrome matches `.archive-watermark` (dark glass, 4px radius, blur); colors stay `--text-sub`. Single line: `date | time`, 11px (`layout.css` mobile block). Desktop remains 16px (`layout.css` `@media (min-width: 1025px)`).
 
+### No live data strip
+
+- `.no-data-banner` is the last child of `.premium-header`, under the 45px bar: two short lines, full width, visible with the sheet collapsed or open and in archive/timeframe.
+- It pushes the clock and the map down and does not cover the map. The bottom edge stays free.
+
 ### Desktop header (≥1025px)
 
 - Clock in `.header-bar` between logo and status; `flex: 1` centered. See `layout.css` desktop block.

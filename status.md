@@ -8,6 +8,16 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 ## Recently completed
 
+### No live data warning and ghost alerts (2027-01-02)
+
+- Cause: the dashboard showed "MONITORING AIRSPACE" and 0 / 0 / 0 also when it had no connection or no data. On connect the server did not send an empty alert list, so an ended alert could stay on the map after a reconnect.
+- `liveFeed.js`, `useLiveFeed.js`: one "no live data" state: socket closed, health not OPERATIONAL, or no `health_status` for 15 s.
+- `NoLiveDataBanner.jsx`, `Sidebar.jsx`, `App.jsx`: an orange strip under the header in every view, also on phones, with the time of the last good update. The counters are dimmed and a dash replaces zero. Alerts on the map stay.
+- `ws_manager.py`: on connect the server always sends the alert list, also when it is empty, and before the history.
+- `TacticalProvider.jsx`: the server list replaces the old list. After a server restart an empty first list waits for the first OPERATIONAL health message, so a restart does not clear real alerts.
+- Tests: `tests/test_ws_connect_sync.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
+- [ ] In relay mode one relay timeout can leave up to 16 s between two health messages, so the warning can show for a moment.
+
 ### All-clear by region and restart recovery (2027-01-02)
 
 - Cause: one all-clear comes in several posts, one for each region. The backend ended an alert only if one post cleared all its towns, so cleared alerts stayed until the 20-minute timeout.
