@@ -10,14 +10,26 @@ async function findRegistration() {
   return container.ready; // still installing
 }
 
-/** Same options as the push handler in sw.js: the shared tag makes one notification of both. */
-function describeAlert(event) {
-  const cities = (event.all_cities || [])
-    .slice(0, 3)
-    .map((c) => (typeof c === 'object' ? c?.name : c))
+const MAX_TOWNS = 4;
+
+/** Same words as the push (`format_push_body` in the backend, alert_matching.py). */
+function describeTowns(event) {
+  const towns = Array.isArray(event.all_cities) ? event.all_cities : [];
+  const names = towns
+    .slice(0, MAX_TOWNS)
+    .map((town) => (typeof town === 'string' ? town : town?.name))
     .filter(Boolean);
+  const more = towns.length - names.length;
+  return (names.join(', ') || 'Active threat detected') + (more > 0 ? ` (+${more})` : '');
+}
+
+/**
+ * Same words and options as the push (push_manager.py, sw.js): with the shared tag only one
+ * of the two stays, and it must not matter which.
+ */
+function describeAlert(event) {
   return [`IRON SIGHT — ${event.title || 'Alert'}`, {
-    body: cities.length ? cities.join(', ') : 'Active threat detected',
+    body: describeTowns(event),
     icon: '/icon-192.png',
     badge: '/badge-96.png',
     vibrate: [100, 50, 100],

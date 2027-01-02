@@ -39,7 +39,7 @@ describe('showAlertNotification', () => {
     const show = activeWorker();
     await showAlertNotification(EVENT);
     expect(show).toHaveBeenCalledExactlyOnceWith(TITLE, {
-      body: 'Sderot, Nir Am, Ibim',
+      body: 'Sderot, Nir Am, Ibim, Netivot',
       icon: '/icon-192.png',
       badge: '/badge-96.png',
       vibrate: [100, 50, 100],
@@ -48,6 +48,20 @@ describe('showAlertNotification', () => {
     });
     expect(ctor).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  // Expected texts: output of format_push_body (backend/src/utils/alert_matching.py).
+  it.each([
+    [['A', 'B', 'C', 'D', 'E', 'F'], 'A, B, C, D (+2)'],
+    [[{ name: 'A' }, { x: 1 }, 'B'], 'A, B (+1)'],
+    [['A'], 'A'],
+    [[], 'Active threat detected'],
+    [undefined, 'Active threat detected'],
+    [7, 'Active threat detected'], // not a list: the push has no text for this
+  ])('has the same text as the push: %j', async (towns, body) => {
+    const show = activeWorker();
+    await showAlertNotification({ ...EVENT, all_cities: towns });
+    expect(show).toHaveBeenCalledExactlyOnceWith(TITLE, expect.objectContaining({ body }));
   });
 
   it('returns before the registration is known', async () => {
@@ -103,10 +117,9 @@ describe('showAlertNotification', () => {
       androidNotification();
       withWorker({ getRegistration: () => { throw new Error('insecure'); } });
     }],
-    ['event without usable towns', () => { androidNotification(); activeWorker(); }, { id: 'x', all_cities: 7 }],
-  ])('never rejects: %s', async (_, setUp, event = EVENT) => {
+  ])('never rejects: %s', async (_, setUp) => {
     setUp();
-    await expect(showAlertNotification(event)).resolves.toBeUndefined();
+    await expect(showAlertNotification(EVENT)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
   });
 });
