@@ -9,7 +9,8 @@ from datetime import datetime
 
 from aiohttp import web
 
-from src.utils.config import MAX_IRAN_THRESHOLD, MISSION_KEY, TIMEZONE
+from src.api.mission_auth import is_authorized
+from src.utils.config import MAX_IRAN_THRESHOLD, TIMEZONE
 from src.utils.observability import estimate_json_bytes, log_history_fetch
 from src.utils.trajectory_utils import (
     entry_by_origin,
@@ -128,7 +129,7 @@ class HistoryOperatorAPI:
 
     async def update_history_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             data = await request.json()
@@ -187,7 +188,7 @@ class HistoryOperatorAPI:
 
     async def split_history_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             data = await request.json()
@@ -208,7 +209,7 @@ class HistoryOperatorAPI:
 
     async def merge_history_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             data = await request.json()
@@ -258,7 +259,7 @@ class HistoryOperatorAPI:
 
     async def suggest_origin_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             data = await request.json()
@@ -320,7 +321,7 @@ class HistoryOperatorAPI:
 
     async def project_entry_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             data = await request.json()
@@ -345,7 +346,7 @@ class HistoryOperatorAPI:
 
     async def origin_replay_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             from src.core.origin_replay import build_origin_replay
@@ -394,7 +395,7 @@ class HistoryOperatorAPI:
 
     async def training_export_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
 
             category = request.query.get("category", "missiles")

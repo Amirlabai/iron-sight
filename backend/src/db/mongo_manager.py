@@ -1,13 +1,124 @@
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import UpdateOne
 from src.utils.config import (
     MONGO_URI, DB_NAME, COLLECTION_SALVO, COLLECTION_DRONE,
     COLLECTION_INFILTRATION, COLLECTION_SEISMIC, COLLECTION_NEWSFLASH,
-    COLLECTION_LOGS, COLLECTION_PUSH,
+    COLLECTION_LOGS, COLLECTION_POSTS, COLLECTION_PUSH, POST_RETENTION_DAYS, TIMEZONE,
 )
 
 logger = logging.getLogger("IronSightBackend")
+
+# Event `time` is stored as text: Jerusalem local time without an offset, or ISO
+# text with an offset. Text order is time order only between values of one shape,
+# so the history filter compares each shape with the limits written in that shape.
+_TIME_TEXT = r"\d{4}-\d\d-\d\d%s\d\d:\d\d(:\d\d(\.\d+)?)?"
+_KNOWN_OFFSETS = {
+    r"\+02(:?00)?": timedelta(hours=2),
+    r"\+03(:?00)?": timedelta(hours=3),
+    r"(Z|[+-]00(:?00)?)": timedelta(0),
+}
+_HOUR = timedelta(hours=1)
+
+
+def _clock_change(after, until):
+    """First instant in (after, until] with a new Jerusalem offset, or None."""
+    offset = after.astimezone(TIMEZONE).utcoffset()
+    if until.astimezone(TIMEZONE).utcoffset() == offset:
+        return None
+    instant = after.replace(second=0, microsecond=0)
+    while instant.astimezone(TIMEZONE).utcoffset() == offset:
+        instant += timedelta(minutes=1)
+    return instant
+
+
+def _local_ranges(start, end):
+    """
+    Jerusalem clock ranges [low, high) that can hold an event in [start, end).
+    Around a clock change a value without an offset can have two readings: it is
+    kept when either one is inside. `end` is a midnight, never near a change.
+    """
+    def wall(instant):
+        return instant.astimezone(TIMEZONE).replace(tzinfo=None)
+
+    high = wall(end) if end else None
+    if start is None:
+        return [(None, high)]
+    low = wall(start)
+    # Autumn: the clock is about to go back, so later events can show an earlier hour.
+    change = _clock_change(start, start + _HOUR)
+    if change:
+        low = min(low, wall(change))
+    ranges = [(low, high)]
+    # Spring: the clock just skipped an hour. A value inside the gap, read with the
+    # old offset, can still be after `start`.
+    change = _clock_change(start - _HOUR, start)
+    if change:
+        old_low = wall(start - _HOUR) + _HOUR
+        if old_low < wall(change):
+            ranges.append((old_low, wall(change)))
+    return ranges
+
+
+def _limit_text(wall, separator):
+    # "HH:MM" sorts at or before every spelling of that minute, also one without seconds.
+    return wall.isoformat(separator, timespec="seconds" if wall.second else "minutes")
+
+
+def _text_range(low, high, separator):
+    limits = {}
+    if low is not None:
+        limits["$gte"] = _limit_text(low, separator)
+    if high is not None:
+        limits["$lt"] = _limit_text(high, separator)
+    return limits
+
+
+def _time_window_query(start, end):
+    """
+    MongoDB filter for events with start <= time < end (UTC datetimes or None).
+    The top-level `time` range is wide enough for every offset and lets an index on
+    `time` narrow the search; the `$or` then decides exactly, per stored shape.
+    """
+    if start is None and end is None:
+        return {}
+    if start is not None:
+        # Stored times have whole seconds: an event in the starting second counts.
+        start = start.replace(microsecond=0)
+
+    def shifted(instant, offset):
+        return instant.replace(tzinfo=None) + offset if instant else None
+
+    earliest = shifted(start, timedelta(hours=-12))
+    latest = shifted(end, timedelta(hours=14))
+
+    branches = []
+    for separator in ("T", " "):
+        text = _TIME_TEXT % separator
+        for low, high in _local_ranges(start, end):
+            branches.append({"time": {**_text_range(low, high, separator), "$regex": f"^{text}$"}})
+        for suffix, offset in _KNOWN_OFFSETS.items():
+            limits = _text_range(shifted(start, offset), shifted(end, offset), separator)
+            branches.append({"time": {**limits, "$regex": f"^{text}{suffix}$"}})
+    # Any other dated text: the wide range is the best test there is, so keep it.
+    known = f"{_TIME_TEXT % '[T ]'}({'|'.join(_KNOWN_OFFSETS)})?$"
+    branches.append({"time": {"$regex": rf"^(?!{known})\d{{4}}-\d\d-\d\d"}})
+
+    # A space sorts before "T", so these two limits cover both separators.
+    wide = {**_text_range(earliest, None, " "), **_text_range(None, latest, "T")}
+    return {"time": wide, "$or": branches}
+
+
+def _day_start(text, days=0):
+    """Start of the Jerusalem day `days` after the YYYY-MM-DD `text`, in UTC; None when empty."""
+    if not text:
+        return None
+    # A date field sends years like 0002 while the year is being typed.
+    day = min(max(date.fromisoformat(text), date(1900, 1, 1)), date(2200, 1, 1))
+    day += timedelta(days=days)
+    return datetime(day.year, day.month, day.day, tzinfo=TIMEZONE).astimezone(timezone.utc)
+
 
 class MongoManager:
     def __init__(self):
@@ -25,6 +136,33 @@ class MongoManager:
         self.event_logs = self.db[COLLECTION_LOGS] if self.db is not None else None
         self.push_subscriptions = self.db[COLLECTION_PUSH] if self.db is not None else None
         self._push_indexes_ensured = False
+        self.telegram_posts = self.db[COLLECTION_POSTS] if self.db is not None else None
+        self._post_index_ensured = False
+
+    async def save_posts(self, channel, posts):
+        """Store original channel posts [(id, text, posted_at)]. Raises on failure.
+
+        posted_at must stay a datetime: MongoDB never expires a text date.
+        """
+        if self.telegram_posts is None or not posts:
+            return
+        received_at = datetime.now(timezone.utc)
+        await self.telegram_posts.bulk_write([
+            UpdateOne(
+                {"_id": f"{channel}/{pid}"},
+                {"$setOnInsert": {
+                    "channel": channel, "post_id": pid, "text": text,
+                    "posted_at": posted_at, "received_at": received_at,
+                }},
+                upsert=True,
+            )
+            for pid, text, posted_at in posts
+        ], ordered=False)
+        if not self._post_index_ensured:
+            await self.telegram_posts.create_index(
+                "posted_at", expireAfterSeconds=POST_RETENTION_DAYS * 86400
+            )
+            self._post_index_ensured = True
 
     async def ensure_push_indexes(self):
         if self._push_indexes_ensured or self.push_subscriptions is None:
@@ -222,25 +360,25 @@ class MongoManager:
             if name != "newsFlash" and coll is not None
         ]
 
-    def _history_time_query(self, hours):
+    def _history_time_query(self, hours, now=None):
+        """
+        "N": the last N hours, start included. "range:YYYY-MM-DD,YYYY-MM-DD": whole
+        Jerusalem days, both included; either side may be empty. A date that cannot
+        be read matches nothing, so no event outside the asked range is shown.
+        """
         if not hours or hours == "all":
             return {}
-        from datetime import datetime, timedelta, timezone
         if hours.startswith("range:"):
             dates = hours.replace("range:", "").split(",")
             if len(dates) != 2:
                 return {}
-            from_date, to_date = dates[0], dates[1]
-            time_query = {}
-            if from_date:
-                time_query["$gte"] = f"{from_date}T00:00:00+00:00"
-            if to_date:
-                time_query["$lte"] = f"{to_date}T23:59:59+00:00"
-            return {"time": time_query} if time_query else {}
+            try:
+                return _time_window_query(_day_start(dates[0]), _day_start(dates[1], days=1))
+            except ValueError:
+                return {"time": {"$in": []}}
         try:
-            h = int(hours)
-            cutoff = datetime.now(timezone.utc) - timedelta(hours=h)
-            return {"time": {"$gte": cutoff.isoformat()}}
+            now = now or datetime.now(timezone.utc)
+            return _time_window_query(now.astimezone(timezone.utc) - timedelta(hours=int(hours)), None)
         except ValueError:
             return {}
 
