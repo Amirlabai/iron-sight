@@ -83,14 +83,13 @@ export default function TrackingDrone({ positions, color }) {
     const syncDroneIcon = (bearing, zoom) => {
       if (!marker) return;
       const scale = droneScaleForZoom(zoom);
-      marker.setIcon(createDroneIcon(hex, scale));
+      marker.setIcon(createDroneIcon(hex));
       applyDroneBearing(marker, bearing, scale);
     };
 
     if (pts.length === 1) {
-      const zoom = map.getZoom();
       marker = L.marker(pts[0], {
-        icon: createDroneIcon(hex, droneScaleForZoom(zoom)),
+        icon: createDroneIcon(hex),
         interactive: false,
         zIndexOffset: MOTION_Z_INDEX,
       }).addTo(map);
@@ -117,7 +116,7 @@ export default function TrackingDrone({ positions, color }) {
     }).addTo(map);
 
     marker = L.marker(pts[0], {
-      icon: createDroneIcon(hex, droneScaleForZoom(zoom)),
+      icon: createDroneIcon(hex),
       interactive: false,
       zIndexOffset: MOTION_Z_INDEX,
     }).addTo(map);
