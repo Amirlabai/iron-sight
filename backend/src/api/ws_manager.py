@@ -24,6 +24,9 @@ class WebSocketManager:
         self.clients = set()
         self.app = web.Application(middlewares=[http_observability_middleware])
         self.active_events = {}  # Mirrors main.py's active_events for late-joiner sync
+        # After a restart active_events is empty because nothing was read yet, not because
+        # there are no alerts. Until the first good read, no empty list is sent.
+        self.source_read = False
 
         self.cors = aiohttp_cors.setup(self.app, defaults={
             origin: aiohttp_cors.ResourceOptions(
@@ -138,6 +141,22 @@ class WebSocketManager:
             logger.error(f"PUSH_UNSUBSCRIBE_ERROR: {e}", exc_info=True)
             return web.json_response({"error": str(e)}, status=500)
 
+    async def _send_active_alerts(self, ws):
+        """The client replaces its list with this one, so a known-empty list is sent too."""
+        events_list, built_from = [], None
+        while built_from is not self.active_events:
+            # Rebuild if the alerts changed meanwhile: a newer list is then already broadcast.
+            built_from = self.active_events
+            events_list = (
+                await build_merged_payloads(built_from, self.engine, threshold_km=15)
+                if built_from else []
+            )
+        if events_list or self.source_read:
+            await ws.send_str(json.dumps({
+                "type": "multi_alert",
+                "events": events_list,
+            }, ensure_ascii=False))
+
     async def ws_handler(self, request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
@@ -147,20 +166,11 @@ class WebSocketManager:
         active_count = len(self.active_events)
 
         try:
-            # The client replaces its list with this one, so an empty list is sent too.
-            # Sent first: a slow history query must not delay the active alerts.
-            built_from = None
-            while built_from is not self.active_events:
-                # Rebuild if the alerts changed meanwhile: a newer list is then already broadcast.
-                built_from = self.active_events
-                if built_from:
-                    events_list = await build_merged_payloads(built_from, self.engine, threshold_km=15)
-                else:
-                    events_list = []
-            await ws.send_str(json.dumps({
-                "type": "multi_alert",
-                "events": events_list,
-            }, ensure_ascii=False))
+            # First, and on its own: history must not delay the alerts, nor fail with them.
+            try:
+                await self._send_active_alerts(ws)
+            except Exception as e:
+                logger.error(f"WS_ALERT_LIST_FAILURE: {e}", exc_info=True)
 
             history, has_more = await self.db.get_consolidated_history_page(limit=50, slim=True)
             history_rows = len(history)
@@ -204,6 +214,19 @@ class WebSocketManager:
             return web.json_response({"error": str(e)}, status=500)
 
     async def broadcast(self, data):
+        first_read = (
+            not self.source_read
+            and data.get("type") == "health_status"
+            and data.get("status") == "OPERATIONAL"
+        )
+        if first_read:
+            # Set before any await: a client that connects now gets the list itself.
+            self.source_read = True
+            if not self.active_events:
+                await self._send_to_all({"type": "multi_alert", "events": []})
+        await self._send_to_all(data)
+
+    async def _send_to_all(self, data):
         if not self.clients: return
         message = json.dumps(data, ensure_ascii=False)
         for client in list(self.clients):

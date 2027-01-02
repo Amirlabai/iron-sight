@@ -1,5 +1,6 @@
-"""What a dashboard receives when it connects to /ws."""
+"""What a dashboard receives when it connects to /ws, and after a server restart."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -7,64 +8,127 @@ from aiohttp.test_utils import TestClient, TestServer
 import src.api.ws_manager as ws_module
 from src.api.ws_manager import WebSocketManager
 
+ALERT = {"end_time": None}
+HISTORY = {"type": "history_sync", "data": [], "has_more": False, "version": "test"}
+OPERATIONAL = {"type": "health_status", "status": "OPERATIONAL"}
+DEGRADED = {"type": "health_status", "status": "DEGRADED"}
 
-def _manager(history=None):
+
+def _list(*ids):
+    return {"type": "multi_alert", "events": [{"id": i} for i in ids]}
+
+
+def _manager(monkeypatch, *active_ids, history=None):
+    async def build(active_events, *_args, **_kwargs):
+        return [{"id": i} for i, ev in active_events.items() if ev["end_time"] is None]
+
+    monkeypatch.setattr(ws_module, "build_merged_payloads", build)
     db = MagicMock()
     db.get_consolidated_history_page = history or AsyncMock(return_value=([], False))
-    return WebSocketManager(db, engine=MagicMock(), version="test")
+    manager = WebSocketManager(db, engine=MagicMock(), version="test")
+    manager.active_events = {i: ALERT for i in active_ids}
+    return manager
 
 
-async def _receive_on_connect(manager, count):
+async def _drain(socket):
+    """Every message that arrives until the socket is quiet."""
+    messages = []
+    while True:
+        try:
+            messages.append(await socket.receive_json(timeout=0.2))
+        except asyncio.TimeoutError:
+            return messages
+
+
+async def _on_connect(manager):
     async with TestClient(TestServer(manager.app)) as client:
         async with client.ws_connect("/ws") as socket:
-            return [await socket.receive_json(timeout=2) for _ in range(count)]
+            return await _drain(socket)
 
 
-def _by_type(messages, message_type):
-    return [m for m in messages if m["type"] == message_type]
+async def test_no_list_on_connect_before_the_source_was_read(monkeypatch):
+    """A restarted server does not know yet: an empty list would clear real alerts."""
+    assert await _on_connect(_manager(monkeypatch)) == [HISTORY]
 
 
-async def test_connect_without_active_events_sends_an_empty_alert_list():
-    messages = await _receive_on_connect(_manager(), 2)
+async def test_degraded_health_does_not_release_the_empty_list(monkeypatch):
+    manager = _manager(monkeypatch)
+    async with TestClient(TestServer(manager.app)) as client:
+        async with client.ws_connect("/ws") as socket:
+            await _drain(socket)
+            await manager.broadcast(DEGRADED)
+            assert await _drain(socket) == [DEGRADED]
+    assert await _on_connect(manager) == [HISTORY]
 
-    assert _by_type(messages, "multi_alert") == [{"type": "multi_alert", "events": []}]
-    assert len(_by_type(messages, "history_sync")) == 1
+
+async def test_first_operational_health_sends_the_empty_list_once(monkeypatch):
+    manager = _manager(monkeypatch)
+    async with TestClient(TestServer(manager.app)) as client:
+        async with client.ws_connect("/ws") as socket:
+            await _drain(socket)
+            await manager.broadcast(OPERATIONAL)
+            assert await _drain(socket) == [_list(), OPERATIONAL]
+            await manager.broadcast(OPERATIONAL)
+            assert await _drain(socket) == [OPERATIONAL]
 
 
-async def test_connect_sends_an_empty_list_when_every_event_has_ended(monkeypatch):
-    monkeypatch.setattr(ws_module, "build_merged_payloads", AsyncMock(return_value=[]))
-    manager = _manager()
+async def test_empty_list_on_connect_after_the_source_was_read(monkeypatch):
+    """Also when nobody was connected at the first read."""
+    manager = _manager(monkeypatch)
+    await manager.broadcast(OPERATIONAL)
+    assert await _on_connect(manager) == [_list(), HISTORY]
+
+
+async def test_empty_list_on_connect_when_every_event_has_ended(monkeypatch):
+    manager = _manager(monkeypatch)
+    await manager.broadcast(OPERATIONAL)
     manager.active_events = {"a1": {"end_time": 1}}
+    assert await _on_connect(manager) == [_list(), HISTORY]
 
-    messages = await _receive_on_connect(manager, 2)
 
-    assert _by_type(messages, "multi_alert") == [{"type": "multi_alert", "events": []}]
+async def test_restored_alerts_are_never_preceded_by_an_empty_list(monkeypatch):
+    manager = _manager(monkeypatch)
+    async with TestClient(TestServer(manager.app)) as client:
+        async with client.ws_connect("/ws") as socket:
+            await _drain(socket)
+            manager.active_events = {"a1": ALERT}
+            await manager.broadcast(_list("a1"))
+            await manager.broadcast(OPERATIONAL)
+            assert await _drain(socket) == [_list("a1"), OPERATIONAL]
+
+
+async def test_active_alerts_are_sent_on_connect_before_and_after_the_first_read(monkeypatch):
+    manager = _manager(monkeypatch, "a1")
+    assert await _on_connect(manager) == [_list("a1"), HISTORY]
+    await manager.broadcast(OPERATIONAL)
+    assert await _on_connect(manager) == [_list("a1"), HISTORY]
 
 
 async def test_active_alerts_are_sent_even_when_history_fails(monkeypatch):
-    monkeypatch.setattr(ws_module, "build_merged_payloads", AsyncMock(return_value=[{"id": "a1"}]))
-    manager = _manager(AsyncMock(side_effect=RuntimeError("history is down")))
-    manager.active_events = {"a1": {"end_time": None}}
+    manager = _manager(monkeypatch, "a1", history=AsyncMock(side_effect=RuntimeError("down")))
+    assert await _on_connect(manager) == [_list("a1")]
 
-    messages = await _receive_on_connect(manager, 1)
 
-    assert messages == [{"type": "multi_alert", "events": [{"id": "a1"}]}]
+async def test_history_is_sent_even_when_building_the_list_fails(monkeypatch, caplog):
+    manager = _manager(monkeypatch, "a1")
+    monkeypatch.setattr(
+        ws_module, "build_merged_payloads", AsyncMock(side_effect=RuntimeError("bad event"))
+    )
+    assert await _on_connect(manager) == [HISTORY]
+    assert "bad event" in caplog.text
 
 
 async def test_alert_that_arrives_while_the_list_is_built_is_not_lost(monkeypatch):
     """An outdated list must not go out after the broadcast of a newer one."""
-    manager = _manager()
-    manager.active_events = {"a1": {"end_time": None}}
+    manager = _manager(monkeypatch, "a1")
 
     async def build(active_events, *_args, **_kwargs):
         ids = list(active_events)
         if ids == ["a1"]:
-            manager.active_events = {"a1": {"end_time": None}, "a2": {"end_time": None}}
-            await manager.broadcast({"type": "multi_alert", "events": [{"id": "a1"}, {"id": "a2"}]})
+            manager.active_events = {"a1": ALERT, "a2": ALERT}
+            await manager.broadcast(_list("a1", "a2"))
         return [{"id": i} for i in ids]
 
     monkeypatch.setattr(ws_module, "build_merged_payloads", build)
-
-    messages = await _receive_on_connect(manager, 3)
-
-    assert _by_type(messages, "multi_alert")[-1]["events"] == [{"id": "a1"}, {"id": "a2"}]
+    messages = await _on_connect(manager)
+    assert [m for m in messages if m["type"] == "multi_alert"][-1] == _list("a1", "a2")
