@@ -25,7 +25,7 @@ export function getUserPosition() {
 
 /**
  * @param {(loc: [number, number]) => void} onUpdate
- * @param {{ minDeltaM?: number }} options
+ * @param {{ minDeltaM?: number, onError?: (err: GeolocationPositionError) => void }} options
  * @returns {() => void} cleanup
  */
 export function watchUserPosition(onUpdate, options = {}) {
@@ -42,6 +42,7 @@ export function watchUserPosition(onUpdate, options = {}) {
     },
     (err) => {
       if (!import.meta.env.PROD) console.warn('GPS watch error:', err.message);
+      options.onError?.(err);
     },
     GEO_OPTIONS
   );

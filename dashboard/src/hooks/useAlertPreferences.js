@@ -8,6 +8,7 @@ import {
   unsubscribeFromPush,
 } from '../utils/pushClient';
 import { getUserPosition, watchUserPosition, isGeolocationSupported } from '../utils/userLocation';
+import { effectiveScope, geoErrorReason, scopeNeedsLocation } from '../utils/locationStatus';
 import { DEFAULT_MAP_ZOOM_LEVELS } from '../utils/mapZoomLevels';
 import {
   loadMergedPrefs,
@@ -22,6 +23,8 @@ export const DEFAULT_PREFS = {
   complete: false,
   notifyPermission: 'default',
   geoPermission: 'denied',
+  /** Why the last location request failed (see locationStatus.js). Not saved. */
+  geoError: null,
   scope: 'all',
   radiusKm: DEFAULT_RADIUS_KM,
   location: null,
@@ -33,19 +36,42 @@ export const DEFAULT_PREFS = {
   mapZoomLevels: { ...DEFAULT_MAP_ZOOM_LEVELS },
 };
 
+/** "Near me" and "Exact" never match without location access, so they may not outlive it. */
+function withUsableScope(prefs) {
+  const scope = effectiveScope(prefs.scope, prefs.geoPermission === 'granted');
+  return scope === prefs.scope ? prefs : { ...prefs, scope };
+}
+
+/** The browser's own answer wins over a saved one, which can be out of date. */
+function liveNotifyPermission() {
+  return typeof Notification === 'undefined' ? 'default' : Notification.permission;
+}
+
 function loadPrefs() {
-  return loadMergedPrefs({ ...DEFAULT_PREFS });
+  const saved = loadMergedPrefs({ ...DEFAULT_PREFS });
+  const prefs = withUsableScope({ ...saved, notifyPermission: liveNotifyPermission() });
+  return { prefs, scopeWidened: prefs.scope !== saved.scope };
+}
+
+/** What the push server should hold. Until a position is known, ask for every alert. */
+function pushSettings({ scope, radiusKm, location }) {
+  return { scope: effectiveScope(scope, Boolean(location)), radiusKm, location };
+}
+
+function samePushSettings(a, b) {
+  return a.scope === b.scope && a.radiusKm === b.radiusKm && a.location === b.location;
 }
 
 export function useAlertPreferences() {
-  const [prefs, setPrefsState] = useState(loadPrefs);
+  const [boot] = useState(loadPrefs);
+  const [prefs, setPrefsState] = useState(boot.prefs);
   const [showWizard, setShowWizard] = useState(false);
   const [showPreferencesPanel, setShowPreferencesPanel] = useState(false);
+  // Always the newest values: written together with the state, not after the next render.
   const prefsRef = useRef(prefs);
-
-  useEffect(() => {
-    prefsRef.current = prefs;
-  }, [prefs]);
+  const pushTailRef = useRef(Promise.resolve());
+  const pushQueuedRef = useRef(null);
+  const pushedSettingsRef = useRef(null);
 
   useEffect(() => () => disposePersistPrefs(), []);
 
@@ -63,25 +89,23 @@ export function useAlertPreferences() {
   }, []);
 
   const setPrefs = useCallback((patch, options = {}) => {
-    const persist = options.persist !== false;
-    setPrefsState((prev) => {
-      const next = typeof patch === 'function' ? patch(prev) : { ...prev, ...patch };
-      const patchObj = typeof patch === 'function' ? null : patch;
+    const prev = prefsRef.current;
+    const next = withUsableScope(typeof patch === 'function' ? patch(prev) : { ...prev, ...patch });
+    const patchObj = typeof patch === 'function' ? null : patch;
+    prefsRef.current = next;
+    setPrefsState(next);
 
-      if (persist) {
-        const partitions = options.partitions ?? (patchObj ? partitionsForPatch(patchObj) : ['ui', 'map', 'push']);
-        const includeLocation =
-          options.includeLocation === true ||
-          (patchObj && patchIncludesLocation(patchObj) && options.includeLocation !== false);
+    if (options.persist === false) return;
 
-        schedulePersistPrefs(next, {
-          persist: true,
-          partitions,
-          includeLocation,
-        });
-      }
+    const partitions = options.partitions ?? (patchObj ? partitionsForPatch(patchObj) : ['ui', 'map', 'push']);
+    const includeLocation =
+      options.includeLocation === true ||
+      (patchObj && patchIncludesLocation(patchObj) && options.includeLocation !== false);
 
-      return next;
+    schedulePersistPrefs(next, {
+      persist: true,
+      partitions,
+      includeLocation,
     });
   }, []);
 
@@ -95,17 +119,28 @@ export function useAlertPreferences() {
 
   const requestNotificationPermission = useCallback(async () => {
     if (!('Notification' in window)) {
-      setPrefs({ notifyPermission: 'denied' });
-      return 'denied';
+      // Not a refusal: nobody was asked. Recording 'denied' would hide the real reason.
+      return 'unsupported';
     }
     const result = await Notification.requestPermission();
     setPrefs({ notifyPermission: result });
     return result;
   }, [setPrefs]);
 
+  const dropGeolocation = useCallback(
+    (geoError) => {
+      setPrefs(
+        { geoPermission: 'denied', geoError, location: null, locationUpdatedAt: null },
+        { includeLocation: true },
+      );
+    },
+    [setPrefs],
+  );
+
+  /** @returns {Promise<[number, number] | null>} null on failure; the reason is in `prefs.geoError`. */
   const requestGeolocation = useCallback(async () => {
     if (!isGeolocationSupported()) {
-      setPrefs({ geoPermission: 'denied' });
+      dropGeolocation('unsupported');
       return null;
     }
     try {
@@ -113,114 +148,116 @@ export function useAlertPreferences() {
       setPrefs(
         {
           geoPermission: 'granted',
+          geoError: null,
           location: loc,
           locationUpdatedAt: new Date().toISOString(),
         },
         { includeLocation: true },
       );
       return loc;
-    } catch {
-      setPrefs({ geoPermission: 'denied', location: null, locationUpdatedAt: null }, { includeLocation: true });
+    } catch (err) {
+      dropGeolocation(geoErrorReason(err));
       return null;
+    }
+  }, [setPrefs, dropGeolocation]);
+
+  /** One registration. Settings are read right before each send, so a newer choice always wins. */
+  const sendPushRegistration = useCallback(async () => {
+    try {
+      const vapidKey = await fetchVapidPublicKey();
+      const subscription = await subscribeToPush(vapidKey);
+      let sent;
+      let syncResult;
+      do {
+        sent = pushSettings(prefsRef.current);
+        syncResult = await syncPushSubscription({ subscription, ...sent });
+        if (!syncResult.ok) {
+          setPrefs({ pushEndpoint: subscription.endpoint, complete: false }, { includeLocation: false });
+          return syncResult;
+        }
+        pushedSettingsRef.current = sent;
+      } while (!samePushSettings(sent, pushSettings(prefsRef.current)));
+
+      setPrefs(
+        {
+          pushEndpoint: subscription.endpoint,
+          pushClientToken: syncResult.clientToken,
+          complete: true,
+          wizardDismissed: true,
+        },
+        { includeLocation: false },
+      );
+
+      return syncResult;
+    } catch (err) {
+      if (!import.meta.env.PROD) console.warn('Push registration failed:', err);
+      const swNotReady =
+        typeof err?.message === 'string' &&
+        (err.message.includes('Service worker') ||
+          err.message.includes('service worker') ||
+          err.message.includes('Push subscribe timed out'));
+      if (swNotReady) {
+        setPrefs({ complete: true, wizardDismissed: true }, { includeLocation: false });
+        return {
+          ok: false,
+          reason: 'push_sw_pending',
+          message: err.message,
+        };
+      }
+      setPrefs({ complete: false }, { includeLocation: false });
+      return { ok: false, reason: err.message };
     }
   }, [setPrefs]);
 
+  /**
+   * Register for push with the given values, or the saved ones when left out.
+   * Registrations run one at a time so an older one cannot reach the server last.
+   */
   const registerPush = useCallback(
     async ({ scope, radiusKm, location } = {}) => {
       const current = prefsRef.current;
-      const effectiveScope = scope ?? current.scope;
-      const effectiveRadius = radiusKm ?? current.radiusKm;
-      const effectiveLoc = location ?? current.location;
-
       if (current.notifyPermission !== 'granted') {
         return { ok: false, reason: 'notifications_denied' };
       }
 
-      const basePatch = {
-        scope: effectiveScope,
-        radiusKm: effectiveRadius,
-        location: effectiveLoc,
-      };
+      setPrefs(
+        {
+          scope: scope ?? current.scope,
+          radiusKm: radiusKm ?? current.radiusKm,
+          location: location ?? current.location,
+        },
+        { includeLocation: false },
+      );
 
-      try {
-        const vapidKey = await fetchVapidPublicKey();
-        const subscription = await subscribeToPush(vapidKey);
-        const syncResult = await syncPushSubscription({
-          subscription,
-          scope: effectiveScope,
-          radiusKm: effectiveRadius,
-          location: effectiveLoc,
+      // One that has not started yet will pick up the values just saved.
+      if (!pushQueuedRef.current) {
+        const run = pushTailRef.current.then(() => {
+          pushQueuedRef.current = null;
+          return sendPushRegistration();
         });
-
-        if (!syncResult.ok) {
-          setPrefs(
-            {
-              ...basePatch,
-              pushEndpoint: subscription.endpoint,
-              complete: false,
-            },
-            { includeLocation: false },
-          );
-          return syncResult;
-        }
-
-        setPrefs(
-          {
-            ...basePatch,
-            pushEndpoint: subscription.endpoint,
-            pushClientToken: syncResult.clientToken,
-            complete: true,
-            wizardDismissed: true,
-          },
-          { includeLocation: false },
-        );
-
-        return syncResult;
-      } catch (err) {
-        if (!import.meta.env.PROD) console.warn('Push registration failed:', err);
-        const swNotReady =
-          typeof err?.message === 'string' &&
-          (err.message.includes('Service worker') ||
-            err.message.includes('service worker') ||
-            err.message.includes('Push subscribe timed out'));
-        if (swNotReady) {
-          setPrefs(
-            {
-              ...basePatch,
-              complete: true,
-              wizardDismissed: true,
-            },
-            { includeLocation: false },
-          );
-          return {
-            ok: false,
-            reason: 'push_sw_pending',
-            message: err.message,
-          };
-        }
-        setPrefs({ ...basePatch, complete: false }, { includeLocation: false });
-        return { ok: false, reason: err.message };
+        pushQueuedRef.current = run;
+        pushTailRef.current = run;
       }
+      return pushQueuedRef.current;
     },
-    [setPrefs],
+    [setPrefs, sendPushRegistration],
   );
 
-  const syncPushFromPrefs = useCallback(async () => {
-    const current = prefsRef.current;
-    if (current.notifyPermission !== 'granted') return;
-    await registerPush({
-      scope: current.scope,
-      radiusKm: current.radiusKm,
-      location: current.location,
-    });
-  }, [registerPush]);
+  const syncPushFromPrefs = useCallback(
+    async (values) => {
+      if (prefsRef.current.notifyPermission !== 'granted') return undefined;
+      return registerPush(values);
+    },
+    [registerPush],
+  );
 
   const completeOnboarding = useCallback(
     async ({ scope, radiusKm, skipPush = false }) => {
       let loc = prefsRef.current.location;
-      if ((scope === 'radius' || scope === 'exact') && !loc) {
+      if (scopeNeedsLocation(scope) && !loc) {
         loc = await requestGeolocation();
       }
+      const scopeFallback = effectiveScope(scope, Boolean(loc)) !== scope;
 
       const basePatch = {
         scope,
@@ -233,6 +270,7 @@ export function useAlertPreferences() {
         const result = await registerPush({ scope, radiusKm, location: loc });
         if (!result.ok) {
           if (result.reason === 'push_sw_pending') {
+            if (scopeFallback) return { ok: true, scopeFallback: true };
             closeWizard();
             return { ok: true, pushDeferred: true };
           }
@@ -242,6 +280,8 @@ export function useAlertPreferences() {
       } else {
         setPrefs({ ...basePatch, complete: true }, { includeLocation: true });
       }
+      // Saved with every alert on. Stay open so the wizard can say so.
+      if (scopeFallback) return { ok: true, scopeFallback: true };
       closeWizard();
       return { ok: true };
     },
@@ -257,20 +297,22 @@ export function useAlertPreferences() {
     if (!('serviceWorker' in navigator)) return undefined;
 
     const p = prefsRef.current;
-    if (p.notifyPermission !== 'granted' || p.pushEndpoint) return undefined;
+    if (p.notifyPermission !== 'granted') return undefined;
+    if (p.pushEndpoint && !boot.scopeWidened) return undefined;
     if (!p.complete && !p.wizardDismissed) return undefined;
 
     let cancelled = false;
 
-    const retryDeferredPush = async () => {
-      if (cancelled || prefsRef.current.pushEndpoint) return;
+    const retryDeferredPush = async ({ force = false } = {}) => {
+      if (cancelled || (prefsRef.current.pushEndpoint && !force)) return;
       const result = await registerPush();
       if (!import.meta.env.PROD && !result.ok) {
         console.warn('Deferred push retry:', result.reason || result.message);
       }
     };
 
-    retryDeferredPush();
+    // The server may still hold the scope that was just widened on load.
+    retryDeferredPush({ force: boot.scopeWidened });
 
     const onControllerChange = () => {
       retryDeferredPush();
@@ -281,7 +323,7 @@ export function useAlertPreferences() {
       cancelled = true;
       navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
     };
-  }, [registerPush]);
+  }, [registerPush, boot]);
 
   useEffect(() => {
     if (!prefs.geoPermission || prefs.geoPermission === 'denied') return undefined;
@@ -291,14 +333,18 @@ export function useAlertPreferences() {
 
     return watchUserPosition(
       (loc) => {
-        setPrefsState((prev) => ({
-          ...prev,
-          location: loc,
-          locationUpdatedAt: new Date().toISOString(),
-        }));
+        if (prefsRef.current.geoPermission !== 'granted') return;
+        setPrefs({ location: loc, locationUpdatedAt: new Date().toISOString() }, { persist: false });
 
         const { pushEndpoint, pushClientToken } = prefsRef.current;
         if (!pushEndpoint || !pushClientToken) return;
+
+        // The server was told "all" while there was no position; now it can have the real scope.
+        const pushed = pushedSettingsRef.current;
+        if (pushed && pushed.scope !== pushSettings(prefsRef.current).scope) {
+          syncPushFromPrefs();
+          return;
+        }
 
         const now = Date.now();
         if (now - lastPatchAt < PATCH_MIN_MS) return;
@@ -311,9 +357,17 @@ export function useAlertPreferences() {
           }
         });
       },
-      { minDeltaM: 50 },
+      {
+        minDeltaM: 50,
+        onError: (err) => {
+          // Only a refusal is final; a timeout or a lost signal can recover by itself.
+          if (geoErrorReason(err) !== 'denied') return;
+          dropGeolocation('denied');
+          syncPushFromPrefs();
+        },
+      },
     );
-  }, [prefs.geoPermission, setPrefs]);
+  }, [prefs.geoPermission, setPrefs, dropGeolocation, syncPushFromPrefs]);
 
   return {
     prefs,
