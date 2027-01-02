@@ -47,7 +47,7 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - New `.github/workflows/ci.yml`: backend tests, dashboard tests and lint on pull requests and on push to `main`.
 - `version-sync.yml`: the commit message is read from `env`, so a crafted message cannot run commands.
 - Tests: `dashboard/scripts/lintConfig.test.js`, `dashboard/scripts/workflows.test.js`.
-- [ ] Lint fails until the last unused names in `App.jsx` and `Sidebar.jsx` are removed.
+- Removed the last unused names in `App.jsx` and `Sidebar.jsx`; lint passes with 0 errors.
 
 ### Relay outage diagnosis + Telegram relay prototype (2026-11-11)
 
