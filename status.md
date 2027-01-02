@@ -30,6 +30,15 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] `AREAS_ADJACENCY` still has names that are not in the city data. Drones and the other categories therefore use the 5 km limit between neighboring areas.
 - [ ] A lone alert with 1 to 3 towns can still get a wrong guessed origin.
 
+### History time filter: exact window (2027-01-02)
+
+- Cause: event `time` is stored as Jerusalem local time, but the filter compared it as text with a UTC time. "Last 1H" returned 3 hours in winter and 4 hours in summer, and date ranges were cut at the wrong hour.
+- `mongo_manager.py`: each stored shape (no offset, `+02:00`, `+03:00`, UTC, with `T` or a space) is compared with limits written in the same shape. The clock change uses `zoneinfo`. Stored data is not changed.
+- A date range means whole Jerusalem days, first and last day included.
+- In the repeated autumn hour a time without an offset has two readings. The event is shown if either one is inside the window.
+- Regression test: `tests/test_history_time_window.py`.
+- [ ] No code creates an index on `time`. Check in Atlas whether one exists.
+
 ### CARTO watermark on maps: moved to Esri tiles (2027-01-02)
 
 - Cause: CARTO basemaps now require an API key and return an "API KEY REQUIRED" tile with HTTP 200, so the tile check did not catch it.
