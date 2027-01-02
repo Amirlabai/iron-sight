@@ -147,6 +147,21 @@ class WebSocketManager:
         active_count = len(self.active_events)
 
         try:
+            # The client replaces its list with this one, so an empty list is sent too.
+            # Sent first: a slow history query must not delay the active alerts.
+            built_from = None
+            while built_from is not self.active_events:
+                # Rebuild if the alerts changed meanwhile: a newer list is then already broadcast.
+                built_from = self.active_events
+                if built_from:
+                    events_list = await build_merged_payloads(built_from, self.engine, threshold_km=15)
+                else:
+                    events_list = []
+            await ws.send_str(json.dumps({
+                "type": "multi_alert",
+                "events": events_list,
+            }, ensure_ascii=False))
+
             history, has_more = await self.db.get_consolidated_history_page(limit=50, slim=True)
             history_rows = len(history)
             await ws.send_str(json.dumps({
@@ -155,14 +170,6 @@ class WebSocketManager:
                 "has_more": has_more,
                 "version": self.version,
             }))
-
-            if self.active_events:
-                events_list = await build_merged_payloads(self.active_events, self.engine, threshold_km=15)
-                if events_list:
-                    await ws.send_str(json.dumps({
-                        "type": "multi_alert",
-                        "events": events_list,
-                    }, ensure_ascii=False))
             log_ws_session(
                 event="CONNECT",
                 client_count=len(self.clients),
