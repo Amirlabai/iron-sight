@@ -62,9 +62,7 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - `telegram_source.py`: a first poll longer than 30 s no longer counts as unhealthy, which lost the restored alerts.
 - `TacticalProvider.jsx`: the server list replaces the old list. A socket that is silent for 45 to 60 s is closed and opened again. Reconnect delays have a random part, and the server reuses the last alert list, so that many dashboards can reconnect together.
 - Tests: `tests/test_ws_connect_sync.py`, `tests/test_telegram_source.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
-- [ ] If the first poll after a restart succeeds but ingesting one alert raises, the restored alerts can be lost, and dashboards are then told that the list is empty. Planned for the source-health branch.
 - [ ] Relay mode has no restore at start: after a restart the list is only what the relay returns.
-- [ ] In relay mode one relay timeout can leave up to 16 s between two health messages, so the warning can show for a moment.
 
 ### All-clear by region and restart recovery (2027-01-02)
 
@@ -78,6 +76,20 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] The red outline is one convex shape around all active towns, so it can cover cleared towns between them (Jerusalem at 02:43). Draw a tighter outline.
 - [ ] 11 towns in `lamas_data.json` have the same position (31.5, 35.1), probably a placeholder. They pull the outline south. Find the real positions.
 - [ ] Confirm that production runs the version after commit `b777e0b`, and check the next real all-clear on the map.
+
+### The server said healthy when its source was not (2027-01-02)
+
+- Cause: a relay timeout or an error during ingest sent no health message, a Telegram page without posts counted as "no alerts", and `GET /` always said OPERATIONAL.
+- `main.py`: one health message after each poll, whatever happened. DEGRADED when the read, the ingest or the alert broadcast failed, and when no source is configured. A failed alert broadcast is repeated at the next poll.
+- `telegram_source.py`: a page without any post is a failed fetch. The last post number and the restore after a start do not change. A second page (burst gap, older posts) that fails costs one poll. If it cannot be read twice in a row, the alerts in hand are shown and the posts on that page are skipped for good: an alert that is only there is not shown or restored. The server then reports DEGRADED until 20 minutes after the last skipped page, so dashboards say "No live data" while alerts may be missing.
+- `relay_ingest.py`: one bad alert no longer loses the others. If one alert that is restored after a start cannot be processed, the list sent to dashboards does not contain it: an open dashboard that showed it loses it when a list with other alerts arrives. It is not tried again, because it can have ended meanwhile. The status is DEGRADED ("No live data") until that alert is 20 minutes old, also if it ended earlier. Until then an empty list is sent only when the alerts of a list sent after the restart have ended.
+- `ws_manager.py`: `GET /` gives the real status (STARTING before the first poll), the source, and the time of the last good read. Always HTTP 200.
+- Test: `tests/test_source_health.py`. Its Telegram pages are built for the parser, because the repository has no saved real page: a change in the real page format is not covered. Nothing was run against the real Telegram page, a real database, a dashboard in a browser or the hosting platform's health check.
+- [ ] Not new, not fixed here: posts can still be skipped while the status is OPERATIONAL in three cases: posts older than 5 minutes after an outage are skipped; a gap is filled with only one extra page, so a very long gap can keep a hole; the restore after a restart stops after 15 pages.
+- [ ] A dashboard that reconnects at the wrong moment after a restart can keep an ended alert until the first OPERATIONAL, under "No live data".
+- [ ] After a restart with only ended alerts, OPERATIONAL goes out one poll (about 3 s) before the empty list.
+- [ ] A live alert that cannot be processed gives DEGRADED for about 90 s. After that the status is OPERATIONAL, although that alert was never shown.
+- [ ] Set the uptime monitor to check the body of `GET /` for `"status": "OPERATIONAL"`, not the HTTP status.
 
 ### Push notifications were lost without a trace (2027-01-02)
 
