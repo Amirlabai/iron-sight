@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from pywebpush import WebPushException
@@ -389,6 +390,128 @@ class TestStuckSend:
             await asyncio.wait_for(run, 5)
         assert {(e, a) for e in stuck for a in "ab"} <= set(sent)
 
+    @pytest.mark.parametrize("dead_first", [True, False])
+    @pytest.mark.parametrize("proven", [True, False])
+    async def test_many_dead_hosts_do_not_hold_up_a_healthy_one(self, dead_first, proven):
+        never, lock, sent = threading.Event(), threading.Lock(), []
+        dead_running, dead_peak = 0, 0
+
+        def send(subscription_info, data, **_):
+            nonlocal dead_running, dead_peak
+            endpoint = subscription_info["endpoint"]
+            if "dead" in endpoint:
+                with lock:
+                    dead_running += 1
+                    dead_peak = max(dead_peak, dead_running)
+                never.wait(10)
+                raise ConnectionError("x")
+            sent.append((endpoint, json.loads(data)["alertId"]))
+
+        dead = [_sub(f"https://dead{i}.example/x") for i in range(100)]
+        healthy = [_sub(f"https://ok.example/{i}") for i in range(60)]
+        mgr = _manager(dead + healthy if dead_first else healthy + dead)
+        if proven:
+            mgr._proven_hosts = {"ok.example"}
+        with patch(WEBPUSH, send):  # dead sends keep their slots for the whole test
+            run = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
+            try:
+                await _until(lambda: len(sent) == 60)
+                await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
+                await _until(lambda: len(sent) == 120)
+                assert dead_peak <= pm.PUSH_UNPROVEN_TOTAL_LIMIT
+            finally:
+                await mgr.notify_matching_subscriptions([])
+                never.set()
+            await run
+
+    async def test_unproven_host_is_not_starved_by_proven_hosts(self, fake):
+        busy = [_sub(f"https://ok{i % 2}.example/{i}") for i in range(40)]
+        mgr = _manager(busy + [_sub(FCM)])
+        mgr._proven_hosts = {"ok0.example", "ok1.example"}
+        with patch.object(pm, "PUSH_CONCURRENCY", 1):
+            await mgr.notify_matching_subscriptions([_event()])
+        assert fake.sent[0] == (FCM, "live-1")
+
+    async def test_host_that_stops_answering_loses_its_slots(self):
+        """It answers once, then never again: other hosts and the thread count are safe."""
+        never, lock, calls, sent = threading.Event(), threading.Lock(), [], []
+
+        def send(subscription_info, data, **_):
+            endpoint, alert = subscription_info["endpoint"], json.loads(data)["alertId"]
+            if "once" in endpoint and alert != "a":
+                with lock:
+                    calls.append(endpoint)
+                never.wait(10)
+            sent.append((endpoint, alert))
+
+        healthy = [f"https://ok.example/{i}" for i in range(20)]
+        mgr = _manager([_sub(f"https://once.example/{i}") for i in range(20)]
+                       + [_sub(e) for e in healthy])
+        events = [_event("a")]
+        with patch(WEBPUSH, send), patch.object(pm, "PUSH_SEND_LIMIT_SECONDS", 0.05):
+            await mgr.notify_matching_subscriptions(events)
+            run = None
+            try:
+                for alert in "bcd":
+                    events = events + [_event(alert)]
+                    task = asyncio.create_task(mgr.notify_matching_subscriptions(events))
+                    run = run or task
+                    await _until(lambda a=alert: {(e, a) for e in healthy} <= set(sent))
+                    await _until(lambda: not mgr._slots)
+                assert len(calls) <= pm.PUSH_HOST_LIMIT
+                assert "once.example" not in mgr._proven_hosts
+            finally:
+                await mgr.notify_matching_subscriptions([])
+                never.set()
+            await run
+
+    async def test_total_limit_for_sends_that_do_not_end(self, caplog):
+        never, lock, calls, sent = threading.Event(), threading.Lock(), [], []
+
+        def send(subscription_info, data, **_):
+            endpoint = subscription_info["endpoint"]
+            if "dead" in endpoint:
+                with lock:
+                    calls.append(endpoint)
+                never.wait(10)
+            sent.append((endpoint, json.loads(data)["alertId"]))
+
+        mgr = _manager([_sub(f"https://dead{i}.example/x") for i in range(30)] + [_sub(FCM)])
+        mgr._host_answered("fcm.googleapis.com")
+        limit = 6
+        with patch(WEBPUSH, send), patch.object(pm, "PUSH_SEND_LIMIT_SECONDS", 0.02), \
+                patch.object(pm, "PUSH_STUCK_TOTAL_LIMIT", limit):
+            run = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
+            try:
+                await _until(lambda: mgr._stuck.total() >= limit and not mgr._slots)
+                before = len(calls)
+                mgr._proven_hosts.clear()  # answered before, then had one timeout
+                await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
+                await _until(lambda: (FCM, "b") in sent and not mgr._slots)
+                assert len(calls) == before < limit + pm.PUSH_UNPROVEN_TOTAL_LIMIT
+                assert caplog.text.count("PUSH_STUCK_LIMIT") == 1
+            finally:
+                await mgr.notify_matching_subscriptions([])
+                never.set()
+            await run
+
+    async def test_thread_that_cannot_start_fails_only_that_phone(self, fake, caplog):
+        mgr = _manager([_sub(FCM), _sub(APPLE)])
+        start, failures = threading.Thread.start, [RuntimeError("can't start new thread")]
+
+        def failing_start(thread):
+            if thread.name == "push" and failures:
+                raise failures.pop()
+            start(thread)
+
+        with patch.object(threading.Thread, "start", failing_start):
+            await mgr.notify_matching_subscriptions([_event()])
+        assert len(fake.sent) == 1
+        assert "PUSH_SEND_FAIL" in caplog.text and "PUSH_WORKER_FAIL" not in caplog.text
+        assert not mgr._slots
+        await mgr.notify_matching_subscriptions([_event()])
+        assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
+
     async def test_waiting_for_a_stuck_host_stops_when_the_events_end(self, fake):
         fake.hold(FCM)
         mgr = _manager([_sub(FCM)])
@@ -398,6 +521,60 @@ class TestStuckSend:
         await mgr.notify_matching_subscriptions([])
         await asyncio.wait_for(run, 1)
         assert not fake.calls
+
+
+# Forms in which two URL parsers can find different hosts, or a port that is not the usual one.
+AMBIGUOUS_ENDPOINTS = [
+    "https://one.example\\@two.example/x", "https://one.example@two.example/x",
+    "https://one.example:443@two.example/x", "https://two.example:81/x", "https://two.example:/x",
+    "https://two.example/a b", "https://two.example/a\\b", "https://two.example/x\n",
+    "https://two.example\t/x", " https://two.example/x", "https://two.example/\x7f",
+    "https://two%2eexample/x", "https://tw\u00f6.example/x",
+]
+# Form of the endpoints that browsers give, with made-up tokens.
+BROWSER_ENDPOINTS = {
+    "https://fcm.googleapis.com/fcm/send/dX1_a-b:APA91bMade_Up-Token": "fcm.googleapis.com",
+    "https://fcm.googleapis.com/wp/dX1_a-b:APA91bMade_Up-Token": "fcm.googleapis.com",
+    "https://jmt17.google.com/fcm/send/dX1_a-b:APA91bMade_Up-Token": "jmt17.google.com",
+    "https://updates.push.services.mozilla.com/wpush/v2/gAAAAABmade_up-token=":
+        "updates.push.services.mozilla.com",
+    "https://web.push.apple.com/QMadeUp_Token-123": "web.push.apple.com",
+    "https://wns2-par02p.notify.windows.com/w/?token=BQYAAAmade%2bup%3d":
+        "wns2-par02p.notify.windows.com",
+}
+
+
+class TestEndpointHost:
+    @pytest.mark.parametrize("endpoint, host", BROWSER_ENDPOINTS.items())
+    def test_browser_endpoints_are_accepted(self, endpoint, host):
+        assert pm._endpoint_host(endpoint) == host
+
+    @pytest.mark.parametrize("endpoint", [
+        *BROWSER_ENDPOINTS, "https://two.example:443/x", "https://TWO.example/x",
+        "https://two.example?x@one.example", "https://two.example#@one.example/x",
+        "https://two.example/@one.example:81/x", "https://two.example", "https://10.0.0.1/x",
+    ])
+    def test_counted_host_is_the_host_that_requests_connects_to(self, endpoint):
+        seen = []
+
+        def connect(address, *_, **__):
+            seen.append(address)
+            raise OSError("no network in tests")
+
+        session = requests.Session()
+        session.trust_env = False
+        with patch("urllib3.util.connection.create_connection", connect):
+            with pytest.raises(requests.ConnectionError):
+                session.post(endpoint, data=b"1", timeout=1)
+        assert seen == [(pm._endpoint_host(endpoint), 443)]
+
+    async def test_skipped_rows_do_not_count_for_another_host(self, fake):
+        rows = [_sub(e) for e in AMBIGUOUS_ENDPOINTS] + [_sub("https://two.example/ok")]
+        mgr = _manager(rows)
+        await mgr.notify_matching_subscriptions([_event()])
+        assert fake.sent == [("https://two.example/ok", "live-1")]
+        assert list(mgr._phones) == ["https://two.example/ok"]
+        assert not mgr._stuck and not mgr._slots
 
 
 class TestBadData:
@@ -412,7 +589,7 @@ class TestBadData:
 
     @pytest.mark.parametrize("endpoint", [
         {"a": 1}, ["https://push.example/x"], 5, "", "push.example/x", "http://push.example/x",
-        "https://", "https://[bad/x",
+        "https://", "https://[bad/x", *AMBIGUOUS_ENDPOINTS,
     ])
     async def test_malformed_endpoint_is_refused_before_the_database(self, endpoint):
         db = MagicMock()
