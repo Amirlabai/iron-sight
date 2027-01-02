@@ -12,10 +12,12 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 - Cause: the dashboard showed "MONITORING AIRSPACE" and 0 / 0 / 0 also when it had no connection or no data. On connect the server did not send an empty alert list, so an ended alert could stay on the map after a reconnect.
 - `liveFeed.js`, `useLiveFeed.js`: one "no live data" state: socket closed, health not OPERATIONAL, or no `health_status` for 15 s.
-- `NoLiveDataBanner.jsx`, `Sidebar.jsx`, `App.jsx`: an orange strip under the header in every view, also on phones, with the time of the last good update. The counters are dimmed and a dash replaces zero. Alerts on the map stay.
-- `ws_manager.py`: on connect the server always sends the alert list, also when it is empty, and before the history.
-- `TacticalProvider.jsx`: the server list replaces the old list. After a server restart an empty first list waits for the first OPERATIONAL health message, so a restart does not clear real alerts.
-- Tests: `tests/test_ws_connect_sync.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
+- `NoLiveDataBanner.jsx`, `Sidebar.jsx`, `App.jsx`: an orange strip under the header in every view, also on phones, with the time of the last good update. A dash replaces zero; real counts and alerts on the map stay as they are.
+- `ws_manager.py`: on connect the server sends the alert list, also when it is empty, before the history. After a restart it sends no empty list until the first OPERATIONAL health message (`source_read`), so a restart does not clear real alerts.
+- `telegram_source.py`: a first poll longer than 30 s no longer counts as unhealthy, which lost the restored alerts.
+- `TacticalProvider.jsx`: the server list replaces the old list. A socket that is silent for 45 s is closed and opened again.
+- Tests: `tests/test_ws_connect_sync.py`, `tests/test_telegram_source.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
+- [ ] Relay mode has no restore at start: after a restart the list is only what the relay returns.
 - [ ] In relay mode one relay timeout can leave up to 16 s between two health messages, so the warning can show for a moment.
 
 ### All-clear by region and restart recovery (2027-01-02)

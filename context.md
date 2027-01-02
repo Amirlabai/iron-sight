@@ -47,7 +47,7 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 ### Backend modules
 
 - `src/core/` — `event_store.py` (stub+master), `lifecycle.py`, `relay_ingest.py`, `missile_origins.py`, clustering/PCA, multi-threat processing; `origin_replay.py` for dev step-through trace.
-- `src/api/` — WebSocket sync, REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
+- `src/api/` — WebSocket sync (`source_read`: no empty alert list before the first good read after a start), REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
 - `src/utils/` — trajectory helpers, `archive_normalize.py` (legacy missile archive rebuild).
 - Geodata — `tactical_borders.json` (visuals), `calculation_borders.json` (logic), `cities.json` / `polygons.json` (city boundaries).
 
@@ -65,7 +65,7 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 | Path | Role |
 |------|------|
 | `context/TacticalProvider.jsx` | Global state, WS lifecycle, audio |
-| `utils/liveFeed.js`, `hooks/useLiveFeed.js` | Live / connecting / no-live-data state |
+| `utils/liveFeed.js`, `hooks/useLiveFeed.js` | Live / connecting / no-live-data state; time limits (15 s health, 45 s silent socket) |
 | `utils/constants.js` | Env, WS URLs, colors, geodata |
 | `components/Map/MapViewer.jsx` | Leaflet container |
 | `components/Map/ThreatOverlay.jsx` | Clusters, trajectories, boundaries |

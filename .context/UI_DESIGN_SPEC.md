@@ -49,7 +49,7 @@ This document defines the mandatory UI design standards and color palettes for t
 
 ### **D. COMMAND SIDEBAR**
 *   **Live Intercept**: Total clusters, target count, and real-time alert feed.
-*   **Counters without live data**: dimmed; a dash replaces zero. Only a live feed may show `0` or `MONITORING AIRSPACE`.
+*   **Counters without live data**: a dimmed dash replaces zero. Real counts keep their full strength. Only a live feed may show `0` or `MONITORING AIRSPACE`.
 *   **Mission Archive**: Historical rewind list with date/time metadata.
 *   **Tactical Sandbox**: Multi-region city picker for hypothetical threat analysis.
 
