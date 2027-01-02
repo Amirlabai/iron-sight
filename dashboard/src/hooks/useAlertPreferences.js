@@ -19,6 +19,7 @@ import {
   partitionsForPatch,
   patchIncludesLocation,
   readUiFromOtherTab,
+  dropPendingUiWrite,
   loadConfirmedPush,
   saveConfirmedPush,
   STORAGE_KEYS,
@@ -85,15 +86,7 @@ function samePushSettings(a, b) {
 function serverIsUpToDate(prefs) {
   const confirmed = loadConfirmedPush();
   if (!confirmed || confirmed.endpoint !== prefs.pushEndpoint) return false;
-  const wanted = pushSettings(prefs);
-  if (samePushSettings(confirmed, wanted)) return true;
-  // Allowed but not located yet: the position the server already has is still good.
-  return (
-    prefs.geoPermission === 'granted' &&
-    !prefs.location &&
-    confirmed.scope === prefs.scope &&
-    confirmed.radiusKm === prefs.radiusKm
-  );
+  return samePushSettings(confirmed, pushSettings(prefs));
 }
 
 export function useAlertPreferences() {
@@ -105,6 +98,7 @@ export function useAlertPreferences() {
   const pushTailRef = useRef(Promise.resolve());
   const pushQueuedRef = useRef(null);
   const lastRequestRef = useRef(null);
+  const wizardClosesRef = useRef(0);
   /** Requests we stopped waiting for that may still reach the server. */
   const abandonedCountRef = useRef(0);
 
@@ -145,7 +139,10 @@ export function useAlertPreferences() {
   }, []);
 
   const openWizard = useCallback(() => setShowWizard(true), []);
-  const closeWizard = useCallback(() => setShowWizard(false), []);
+  const closeWizard = useCallback(() => {
+    wizardClosesRef.current += 1;
+    setShowWizard(false);
+  }, []);
   const requestNotificationPermission = useCallback(async () => {
     if (!('Notification' in window)) {
       // Not a refusal: nobody was asked. Recording 'denied' would hide the real reason.
@@ -191,11 +188,15 @@ export function useAlertPreferences() {
     }
   }, [setPrefs, dropGeolocation]);
 
-  /** All tabs share one subscription, so take over what another tab saved last. */
-  const adoptOtherTab = useCallback(() => {
-    flushPersistPrefs();
+  /**
+   * All tabs share one subscription, so take over what another tab saved last. A save still waiting
+   * in this tab counts as newer, unless `otherIsNewer`: then it is dropped.
+   */
+  const adoptOtherTab = useCallback(({ otherIsNewer = false } = {}) => {
+    if (!otherIsNewer) flushPersistPrefs();
     const ui = readUiFromOtherTab();
     if (!ui) return;
+    if (otherIsNewer) dropPendingUiWrite();
     const granted = ui.geoPermission === 'granted';
     setPrefs(
       {
@@ -309,7 +310,7 @@ export function useAlertPreferences() {
   /**
    * Register for push with the given values, or the saved ones when left out.
    * Registrations run one at a time. One that had to be given up may still reach the server
-   * late, so when it ends the current settings are sent again.
+   * late, so when it ends the current settings are sent again if they have changed since.
    */
   const registerPush = useCallback(
     async ({ scope, radiusKm, location } = {}) => {
@@ -342,16 +343,18 @@ export function useAlertPreferences() {
         abandonedCountRef.current += 1;
         const late = await request.catch(() => null);
         abandonedCountRef.current -= 1;
+        adoptOtherTab();
         const isLatest =
           lastRequestRef.current === request && samePushSettings(sent, pushSettings(prefsRef.current));
-        // Late but still right, with nothing sent after it: no need to load a slow server again.
-        if (late?.ok && isLatest) recordPushSuccess(endpoint, sent, late.clientToken);
-        else enqueue();
+        if (!isLatest) enqueue();
+        else if (late?.ok) recordPushSuccess(endpoint, sent, late.clientToken);
+        // A failed latest request is not repeated here: that would loop on a struggling server.
+        // The "not updated" note stays until `resyncPush` or the person tries again.
       };
 
       return enqueue();
     },
-    [setPrefs, runPushRegistration, recordPushSuccess],
+    [setPrefs, adoptOtherTab, runPushRegistration, recordPushSuccess],
   );
 
   const syncPushFromPrefs = useCallback(
@@ -384,7 +387,10 @@ export function useAlertPreferences() {
     async ({ scope, radiusKm, skipPush = false }) => {
       let loc = prefsRef.current.location;
       if (scopeNeedsLocation(scope) && !loc) {
+        const closes = wizardClosesRef.current;
         loc = await requestGeolocation();
+        // Closed while searching: a scope picked since then must not be replaced.
+        if (wizardClosesRef.current !== closes) return { ok: true };
       }
       const scopeFallback = effectiveScope(scope, Boolean(loc)) !== scope;
 
@@ -403,7 +409,8 @@ export function useAlertPreferences() {
             closeWizard();
             return { ok: true, pushDeferred: true };
           }
-          setPrefs({ ...basePatch, complete: false }, { includeLocation: true });
+          // Not the scope: registerPush saved it, and the person may have picked another since.
+          setPrefs({ wizardDismissed: true, complete: false });
           return result;
         }
       } else {
@@ -426,7 +433,7 @@ export function useAlertPreferences() {
     resyncPush();
 
     const onStorage = (event) => {
-      if (event.key === STORAGE_KEYS.UI) adoptOtherTab();
+      if (event.key === STORAGE_KEYS.UI) adoptOtherTab({ otherIsNewer: true });
     };
     const sw = navigator.serviceWorker;
     sw?.addEventListener('controllerchange', resyncPush);

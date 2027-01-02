@@ -232,6 +232,15 @@ export function readUiFromOtherTab() {
   return readJson(localStorage, STORAGE_KEYS.UI);
 }
 
+/** Forget a UI write that is still waiting; the map and push parts are kept. */
+export function dropPendingUiWrite() {
+  if (!pendingOptions) return;
+  pendingOptions = {
+    ...pendingOptions,
+    partitions: partitionsList(pendingOptions).filter((name) => name !== 'ui'),
+  };
+}
+
 /**
  * What the push server last confirmed, or null when that is unknown.
  * In localStorage because every tab shares one push subscription.
