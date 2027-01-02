@@ -381,6 +381,17 @@ async def test_dead_restore_page_delays_the_restart_by_one_poll_at_most(monkeypa
     assert source.last_error is None and not source.healthy
 
 
+async def test_blank_post_after_a_dead_gap_page_hides_nothing(monkeypatch):
+    """last_id is past the skipped posts by then, so an error must not lose the warning."""
+    source, poll = _source_with_dead_second_page("", monkeypatch)
+    await poll(OLD)
+    blank = (115, "", 0)
+    assert await poll(blank) == []  # one retry
+    assert await poll(blank, (116, _alert_text("אילת"), 0)) == ["tg-116"]
+    await poll(blank)
+    assert source.last_error is None and not source.healthy
+
+
 WINDOW_POLLS = main_module.INACTIVITY_TIMEOUT // POLL_SECONDS
 
 

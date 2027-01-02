@@ -228,6 +228,8 @@ class TelegramAlertSource:
                 self._extra_page_retry = True
                 raise
             self._extra_page_error = f"{type(e).__name__}: {e}"
+            # Here, so that no later error in this poll can lose it.
+            self.incomplete_until = time.time() + self.restore_window
             logger.warning(f"TELEGRAM_EXTRA_PAGE_SKIPPED: {page} {self._extra_page_error}")
             return []
 
@@ -240,9 +242,7 @@ class TelegramAlertSource:
             try:
                 await self._ingest(session, now)
                 self.last_error = self._extra_page_error
-                if self._extra_page_error:
-                    self.incomplete_until = time.time() + self.restore_window
-                else:
+                if not self._extra_page_error:
                     # Not `now`: a slow first poll would count as unhealthy and lose its batch.
                     self.last_ok = time.time()
                     self._extra_page_retry = False
@@ -275,7 +275,7 @@ class TelegramAlertSource:
                 continue
             parsed = parse_post(pid, text, posted_at, self.tz)
             if parsed is None:
-                logger.info(f"TELEGRAM_SKIP: post {pid} unrecognised: {text.splitlines()[0][:60]!r}")
+                logger.info(f"TELEGRAM_SKIP: post {pid} unrecognised: {text[:60]!r}")
                 continue
             if parsed["kind"] == "clearance":
                 cleared = set(parsed["clearedCities"])
