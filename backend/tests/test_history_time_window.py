@@ -25,6 +25,7 @@ def _matches(query, doc):
                 "$gte": lambda: value >= arg,
                 "$lt": lambda: value < arg,
                 "$lte": lambda: value <= arg,
+                "$in": lambda: value in arg,
                 "$regex": lambda: re.search(arg, value) is not None,
             }[op]()
             if not ok:
@@ -273,10 +274,39 @@ async def test_date_range_on_a_clock_change_day(window, change_day):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hours", [None, "", "all", "abc", "range:2027-01-01", "range:x,y"])
+@pytest.mark.parametrize("hours", [None, "", "all", "abc", "range:2027-01-01"])
 async def test_missing_or_malformed_filter_returns_everything(window, hours):
     times = ["2000-01-01T00:00:00", "2027-01-02T11:30:00"]
     assert await window(times, hours) == times
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours", [
+    "range:x,y", "range:2027-01-01,x", "range:x,2027-01-03",
+    "range:2027-01-01,20270-01-02",  # a date field with a mistyped year
+])
+async def test_range_with_an_unreadable_date_returns_nothing(window, hours):
+    assert await window(["2000-01-01T00:00:00", "2027-01-02T11:30:00"], hours) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", ["T", " "])
+@pytest.mark.parametrize("zone,first,next_day", [
+    ("", "2027-01-01 00:00", "2027-01-02 00:00"),
+    ("+02:00", "2027-01-01 00:00", "2027-01-02 00:00"),
+    ("+03:00", "2027-01-01 01:00", "2027-01-02 01:00"),
+    ("Z", "2026-12-31 22:00", "2027-01-01 22:00"),
+])
+async def test_edges_hold_with_and_without_seconds(window, separator, zone, first, next_day):
+    def spellings(minute):
+        return [minute.replace(" ", separator) + tail + zone for tail in ("", ":00", ":00.250000")]
+
+    def minute_before(minute):
+        return (datetime.fromisoformat(minute) - timedelta(minutes=1)).isoformat(" ", timespec="minutes")
+
+    inside = spellings(first) + spellings(minute_before(next_day))
+    times = spellings(minute_before(first)) + inside + spellings(next_day)
+    assert await window(times, "range:2027-01-01,2027-01-01") == inside
 
 
 @pytest.mark.asyncio
@@ -304,7 +334,7 @@ async def test_pages_are_cut_after_the_exact_filter(window, monkeypatch):
 def test_query_keeps_a_plain_range_an_index_can_use():
     now = datetime.fromisoformat("2027-01-02T12:00:00+02:00")
     manager = MongoManager.__new__(MongoManager)
-    assert manager._history_time_query("1", now=now)["time"] == {"$gte": "2027-01-01 21:00:00"}
+    assert manager._history_time_query("1", now=now)["time"] == {"$gte": "2027-01-01 21:00"}
     both = manager._history_time_query("range:2027-01-01,2027-01-02")["time"]
-    assert both == {"$gte": "2026-12-31 10:00:00", "$lt": "2027-01-03T12:00:00"}
+    assert both == {"$gte": "2026-12-31 10:00", "$lt": "2027-01-03T12:00"}
     assert "$expr" not in str(both)

@@ -60,12 +60,17 @@ def _local_ranges(start, end):
     return ranges
 
 
+def _limit_text(wall, separator):
+    # "HH:MM" sorts at or before every spelling of that minute, also one without seconds.
+    return wall.isoformat(separator, timespec="seconds" if wall.second else "minutes")
+
+
 def _text_range(low, high, separator):
     limits = {}
     if low is not None:
-        limits["$gte"] = low.isoformat(separator, timespec="seconds")
+        limits["$gte"] = _limit_text(low, separator)
     if high is not None:
-        limits["$lt"] = high.isoformat(separator, timespec="seconds")
+        limits["$lt"] = _limit_text(high, separator)
     return limits
 
 
@@ -330,14 +335,20 @@ class MongoManager:
     def _history_time_query(self, hours, now=None):
         """
         "N": the last N hours, start included. "range:YYYY-MM-DD,YYYY-MM-DD": whole
-        Jerusalem days, both included; either side may be empty.
+        Jerusalem days, both included; either side may be empty. A date that cannot
+        be read matches nothing, so no event outside the asked range is shown.
         """
         if not hours or hours == "all":
             return {}
+        if hours.startswith("range:"):
+            dates = hours.replace("range:", "").split(",")
+            if len(dates) != 2:
+                return {}
+            try:
+                return _time_window_query(_day_start(dates[0]), _day_start(dates[1], days=1))
+            except ValueError:
+                return {"time": {"$in": []}}
         try:
-            if hours.startswith("range:"):
-                from_date, to_date = hours.replace("range:", "").split(",")
-                return _time_window_query(_day_start(from_date), _day_start(to_date, days=1))
             now = now or datetime.now(timezone.utc)
             return _time_window_query(now.astimezone(timezone.utc) - timedelta(hours=int(hours)), None)
         except ValueError:
