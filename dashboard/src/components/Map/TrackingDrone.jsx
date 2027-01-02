@@ -3,7 +3,6 @@ import { useMap } from 'react-leaflet';
 import L from 'leaflet';
 import {
   DRONE_SPEED_MPS,
-  bearingBetween,
   closeWaypointPath,
   haversineMeters,
   motionSpeedMps,
@@ -23,7 +22,7 @@ function droneScaleForZoom(zoom) {
   return Math.min(Math.max(geoScale, 0.25), 1.2);
 }
 
-function createDroneIcon(color, scale) {
+function createDroneIcon(color) {
   const hex = color?.startsWith?.('#') ? color : '#ff9500';
   const half = DRONE_SPRITE_PX / 2;
   return L.divIcon({
