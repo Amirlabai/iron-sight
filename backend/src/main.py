@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from datetime import datetime
+from types import SimpleNamespace
 
 from src.utils.config import (
     POLL_INTERVAL, RELAY_URL, RELAY_AUTH_KEY, TIMEZONE, VAPID_CLAIMS_EMAIL,
@@ -76,7 +77,7 @@ async def main():
     poll_counter = 0
     last_good_fetch = None
     broadcast_due = False  # the alerts changed, but the dashboards do not have them yet
-    unfinished = []  # restored posts whose ingest failed: the source serves them only once
+    missing_until = 0  # a restored alert could not be ingested: until then it may be active
 
     async def broadcast_active():
         nonlocal broadcast_due
@@ -87,31 +88,33 @@ async def main():
         await _broadcast_multi_alert(ws, store, engine, push_manager, telegram_notifier)
         broadcast_due = False
 
+    def note_missing(failed):
+        """The source serves a restored alert only once, and a later try could bring back an
+        alert that has ended. So say DEGRADED for as long as it can be active."""
+        nonlocal missing_until
+        for alert in failed:
+            if alert.get("restored") and alert.get("cities") and alert.get("id") not in store:
+                missing_until = max(missing_until, alert.get("postedAt", 0) + INACTIVITY_TIMEOUT)
+                logger.error(f"RESTORED_ALERT_MISSING: {alert.get('id')}")
+
     async def ingest(alerts):
         """Ingest one upstream batch (relay or Telegram). False if an alert in it failed."""
-        nonlocal broadcast_due, unfinished
+        nonlocal broadcast_due
         now = time.time()
-        batch = unfinished + alerts
         failed = []
-        retry = batch
         try:
             changed = await ingest_relay_batch(
-                store, batch, dm, processor, db, telegram_notifier, now, failed=failed
+                store, alerts, dm, processor, db, telegram_notifier, now, failed=failed
             )
-            # A failed all-clear is not repeated: it could end an alert that is newer than it.
-            retry = [a for a in failed if a.get("cities")]
         except Exception:
             broadcast_due = True
+            note_missing(alerts)
             raise
-        finally:
-            unfinished = [
-                a for a in retry
-                if a.get("restored") and now - a.get("postedAt", 0) <= INACTIVITY_TIMEOUT
-            ]
+        note_missing(failed)
         stats = store.memory_stats()
         if changed or poll_counter % POLL_HEARTBEAT_EVERY == 0:
             log_relay_poll(
-                alert_count=len(batch),
+                alert_count=len(alerts),
                 changed=changed,
                 store_members=stats["members"],
                 store_masters=stats["masters"],
@@ -119,7 +122,7 @@ async def main():
             )
         if changed or broadcast_due:
             await broadcast_active()
-        return not failed
+        return not failed and now > missing_until
 
     tg_source = None
     if ALERT_SOURCE == "telegram":
@@ -132,11 +135,16 @@ async def main():
     source_name = "telegram" if tg_source is not None else "relay" if RELAY_URL else "none"
     upstream_label = "LIVE" if tg_source is not None else relay_upstream_label(RELAY_URL, [])
 
+    async def broadcast_lifecycle(data):
+        if data["type"] == "reset" and not ws.source_read:
+            return  # clears the dashboards like an empty list: not before the first OPERATIONAL
+        await ws.broadcast(data)
+
+    lifecycle_ws = SimpleNamespace(active_events=None, broadcast=broadcast_lifecycle)
+
     async def run_lifecycle():
-        if unfinished and not ws.source_read:
-            return  # a purge could tell the dashboards that no alerts are left
         purged = await maintain_lifecycle(
-            store, engine, db, ws, telegram_notifier, time.time(), broadcast_active
+            store, engine, db, lifecycle_ws, telegram_notifier, time.time(), broadcast_active
         )
         if purged:
             stats = store.memory_stats()
@@ -222,7 +230,12 @@ async def _fetch_relay(session):
                 logger.warning(f"RELAY_DEGRADED: status={resp.status}{rss_suffix()}")
                 return None
             data = json.loads(await resp.text())
-            return data if isinstance(data, list) else [data] if data else []
+            entries = data if isinstance(data, list) else [data] if data else []
+            alerts = [a for a in entries if isinstance(a, dict)]
+            if len(alerts) < len(entries):
+                logger.warning(f"RELAY_BAD_ENTRIES: {len(entries) - len(alerts)} are not objects")
+            # Nothing usable in a reply that is not empty: not the same as "no alerts".
+            return alerts if alerts or not entries else None
     except asyncio.TimeoutError:
         logger.warning(f"RELAY_TIMEOUT: upstream did not respond within 5s{rss_suffix()}")
     except aiohttp.ClientError as net_err:

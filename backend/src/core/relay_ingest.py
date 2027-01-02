@@ -28,15 +28,16 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
     failed = [] if failed is None else failed
     state_before = store.compute_broadcast_hash()
 
+    # Reloaded posts after a start: rebuild the state, but send no notifications.
     restoring = any(a.get("restored") for a in alerts)
+    live_notifier = telegram_notifier
     archived = set()
     if restoring:
+        telegram_notifier = None
         archived = await db.get_archived_alert_ids([a["id"] for a in alerts if a.get("restored")])
 
     for alert_payload in alerts:
         try:
-            # Reloaded posts after a start: rebuild the state, but send no notifications.
-            notifier = None if alert_payload.get("restored") else telegram_notifier
             a_type = str(alert_payload.get("type", ""))
             instructions = str(alert_payload.get("instructions", ""))
             alert_id = alert_payload.get("id")
@@ -46,11 +47,10 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
 
             if is_clearance:
                 if await _handle_clearance(
-                    store, dm, db, notifier, now, alert_id, instructions, store.active_events,
+                    store, dm, db, telegram_notifier, now, alert_id, instructions, store.active_events,
                     cleared_cities=alert_payload.get("clearedCities"),
                 ):
                     changed = True
-                _drop_cleared_towns(failed, alert_payload.get("clearedCities"))
                 continue
 
             if a_type not in ("missiles", "hostileAircraftIntrusion", "terroristInfiltration", "earthQuake", "newsFlash"):
@@ -80,7 +80,7 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
                 continue
 
             if a_type == "missiles":
-                if await _supersede_newsflash(store, analysis, alert_id, is_simulation, db, notifier, now):
+                if await _supersede_newsflash(store, analysis, alert_id, is_simulation, db, telegram_notifier, now):
                     changed = True
 
             event_time = (
@@ -130,42 +130,25 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
                     persist_data = store.master_data_for_persist(master_id) or analysis
                     await db.log_event(alert_id, a_type, "DETECTED", persist_data)
                 changed = True
-        except Exception as e:
-            # One bad alert must not lose the others. Broadcast only if it changed something
-            # (half registered): the source can serve it again at every poll.
-            logger.error(f"ALERT_INGEST_FAILURE: {alert_payload.get('id')}: {e}", exc_info=True)
+        except Exception:  # one bad alert must not lose the others
+            logger.exception("ALERT_INGEST_FAILURE: %.300s", alert_payload)
             failed.append(alert_payload)
-            if store.compute_broadcast_hash() != state_before:
-                changed = True
+
+    # A failed alert can be half registered. Only then broadcast it: the source can serve a
+    # bad alert again at every poll.
+    if failed and store.compute_broadcast_hash() != state_before:
+        changed = True
 
     if restoring:
         logger.info(f"ALERTS_RESTORED: {len(store)} alerts reloaded from recent posts")
-        if telegram_notifier:
-            telegram_notifier.mark_announced({
+        if live_notifier:
+            live_notifier.mark_announced({
                 eid for eid, ev in store.items()
-                if ev["restored"]
-                and ev["end_time"] is None
+                if ev["end_time"] is None
                 and ev["category"] != "newsFlash"
                 and any(is_kfar_kama_city(c) for c in ev["data"].get("all_cities", []))
             })
     return changed
-
-
-def _drop_cleared_towns(failed, cleared_cities):
-    """Failed alerts are tried again later: an all-clear that came after them still counts."""
-    cleared = {standardize_name(c) for c in cleared_cities or []}
-    if not cleared:
-        return
-    kept = []
-    for alert in failed:
-        cities = alert.get("cities")
-        if isinstance(cities, list) and cities:
-            cities = [c for c in cities if standardize_name(c) not in cleared]
-            if not cities:
-                continue
-            alert = dict(alert, cities=cities)
-        kept.append(alert)
-    failed[:] = kept
 
 
 async def _handle_clearance(

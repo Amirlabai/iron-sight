@@ -19,7 +19,6 @@ from aiohttp.test_utils import TestClient, TestServer
 import src.core.relay_ingest as ingest_module
 import src.main as main_module
 from src.api.ws_manager import WebSocketManager
-from src.core.event_store import EventStore
 from src.services.telegram_source import TelegramAlertSource
 
 OPERATIONAL, DEGRADED = "OPERATIONAL", "DEGRADED"
@@ -65,11 +64,11 @@ def _broken_page(name):
 
 
 OLD = (100, _alert_text("אילת"), 7200)
-Run = namedtuple("Run", "sent ws clock")
+Run = namedtuple("Run", "sent ws clock db")
 
 
 class _Response:
-    request_info, history = None, ()
+    request_info, history = MagicMock(), ()
 
     def __init__(self, step):
         self.step = step
@@ -186,7 +185,7 @@ async def _run(monkeypatch, steps, source="telegram", relay_url=RELAY, bad=None,
 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(main_module.main(), timeout=10)
-    return Run(sent[1:], created[0], clock)
+    return Run(sent[1:], created[0], clock, db)
 
 
 async def _health(manager):
@@ -204,6 +203,12 @@ async def test_failed_relay_poll_sends_degraded_and_keeps_the_alert(monkeypatch,
     run = await _run(monkeypatch, [alerts, error, alerts], source="relay")
     assert run.sent == [["a1"], OPERATIONAL, DEGRADED, OPERATIONAL]
     assert list(run.ws.active_events) == ["a1"]
+
+
+async def test_relay_entry_that_is_not_an_object_does_not_lose_the_others(monkeypatch):
+    body = json.dumps(["x", 5, None, _relay_alert("a1")])
+    run = await _run(monkeypatch, [body, '["error"]', '"error"', "[]"], source="relay")
+    assert run.sent == [["a1"], OPERATIONAL, DEGRADED, DEGRADED, OPERATIONAL]
 
 
 async def test_first_relay_poll_fails_after_a_restart_no_empty_list(monkeypatch):
@@ -328,6 +333,60 @@ async def test_small_channel_without_older_posts_is_healthy():
     assert source.healthy
 
 
+def _source_with_dead_second_page(second_page, monkeypatch):
+    clock = {"now": time.time()}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+    first_page = {}
+
+    def get(url, **_kwargs):
+        clock["now"] += POLL_SECONDS
+        return _Response(second_page if "?" in url else first_page["html"])
+
+    source = TelegramAlertSource("x", poll_seconds=0, restore_window=1200)
+
+    async def poll(*posts):
+        first_page["html"] = _page(*posts)
+        return [a["id"] for a in await source.poll(MagicMock(get=get))]
+
+    return source, poll
+
+
+SECOND_PAGES = ["", (502, ""), asyncio.TimeoutError()]
+
+
+@pytest.mark.parametrize("second_page", SECOND_PAGES)
+async def test_dead_gap_page_delays_a_readable_alert_by_one_poll_at_most(monkeypatch, second_page):
+    source, poll = _source_with_dead_second_page(second_page, monkeypatch)
+    assert await poll(OLD) == []
+    last_ok = source.last_ok
+    assert await poll((115, _alert_text("אילת"), 0)) == []  # one retry
+    assert await poll((115, _alert_text("אילת"), 0)) == ["tg-115"]
+    assert source.last_ok == last_ok  # a gap is not a good read
+    # The barrage goes on: no further delay, and DEGRADED after 30 s.
+    for pid in (120, 125, 130):
+        assert (await poll((pid, _alert_text("אילת"), 0)))[-1] == f"tg-{pid}"
+    assert source.last_ok == last_ok and not source.healthy
+    await poll((130, _alert_text("אילת"), 0))
+    assert source.healthy
+
+
+@pytest.mark.parametrize("second_page", SECOND_PAGES)
+async def test_dead_restore_page_delays_the_restart_by_one_poll_at_most(monkeypatch, second_page):
+    source, poll = _source_with_dead_second_page(second_page, monkeypatch)
+    restored, new = (110, _alert_text("ניר עוז"), 60), (111, _alert_text("אילת"), 0)
+    assert await poll(restored) == []
+    assert await poll(restored) == ["tg-110"]
+    assert not source.healthy
+    assert await poll(restored, new) == ["tg-111"]  # the restored alert is not served twice
+    assert source.healthy
+
+
+async def test_dead_restore_page_is_degraded_but_the_alert_arrives(monkeypatch):
+    page = _page((110, _alert_text("ניר עוז"), 60))
+    run = await _run(monkeypatch, [page, "", page, "", page])
+    assert run.sent == [DEGRADED, ["tg-110"], DEGRADED, OPERATIONAL]
+
+
 async def test_exception_from_the_telegram_poll_sends_degraded(monkeypatch):
     real, fail = TelegramAlertSource.poll, iter([True])
 
@@ -352,45 +411,77 @@ async def test_one_bad_restored_alert_does_not_lose_the_good_one(monkeypatch):
     assert run.sent == [["tg-102"]] + [DEGRADED] * 4  # no rebroadcast at each poll
 
 
-async def test_bad_restored_alert_is_tried_again(monkeypatch):
-    """The source serves it only once, and an empty list would clear it on the dashboards."""
-    tries = []
-
-    def bad(cities):
-        tries.append(cities)
-        return len(tries) <= 2
-
-    page = _page(OLD, (101, _alert_text("ניר עוז"), 600))
-    run = await _run(monkeypatch, [page] * 4, bad=bad)
-    assert run.sent == [DEGRADED, DEGRADED, ["tg-101"], OPERATIONAL, OPERATIONAL]
+GENERAL_CLEAR = "✅ עדכון (2/1/2027) 16:05\n\nהאירוע הסתיים\nטקסט"
+WARNING = "מבזק (2/1/2027) 15:58\n\nאזור בדיקה\nניר עוז\n\nהתקרבו למרחב מוגן"
 
 
-async def test_ended_alert_does_not_release_an_empty_list_while_another_is_missing(monkeypatch):
-    """Also not when the ended alert is purged, 10 seconds later."""
+def _fails_once():
+    first = iter([True])
+    return lambda _cities: next(first, False)
+
+
+@pytest.mark.parametrize("ending", ["no end", "towns", "general", "failing"])
+async def test_failed_restored_alert_never_comes_back(monkeypatch, ending):
+    """It can have ended meanwhile. Nothing is sent, and no empty list while it can be active."""
+    if ending == "failing":
+        monkeypatch.setattr(
+            ingest_module, "_handle_clearance", AsyncMock(side_effect=RuntimeError("clear failed"))
+        )
+    text = GENERAL_CLEAR if ending == "general" else _clear_text("ניר עוז")
+    posts = [OLD, (101, _alert_text("ניר עוז"), 600)]
+    later = posts if ending == "no end" else [*posts, (102, text, 0)]
+    for first in (posts, later):  # the all-clear comes later, or in the same batch
+        run = await _run(
+            monkeypatch, [_page(*first)] + [_page(*later)] * 3, bad=_fails_once()
+        )
+        assert run.sent == [DEGRADED] * 4
+        assert not run.ws.active_events
+        assert run.db.get_archived_alert_ids.await_count == 1
+
+
+async def test_failed_restored_warning_does_not_open_beside_its_missile_alert(monkeypatch):
+    page = _page(OLD, (101, WARNING, 700), (102, _alert_text("ניר עוז"), 600))
+    run = await _run(monkeypatch, [page] * 4, bad=_fails_once())
+    assert run.sent == [["tg-102"]] + [DEGRADED] * 4
+    assert list(run.ws.active_events) == ["tg-102"]
+
+
+async def test_failed_live_warning_does_not_stay_beside_its_missile_alert(monkeypatch):
+    """The source serves live posts again for 90 s, so this one is ingested after all."""
+    page = _page(OLD, (101, WARNING, 0), (102, _alert_text("ניר עוז"), 0))
+    run = await _run(monkeypatch, [_page(OLD)] + [page] * 3, bad=_fails_once())
+    lists = [m for m in run.sent if isinstance(m, list)]
+    assert lists == [[], ["tg-102"], ["tg-102"]]
+
+
+async def test_live_alert_arrives_while_a_restored_one_is_missing(monkeypatch):
+    live = (102, _alert_text("זרעית"), 0)
+    restored = (101, _alert_text("ניר עוז"), 600)
+    run = await _run(
+        monkeypatch, [_page(OLD, restored), _page(OLD, restored, live)], bad=_fails_once()
+    )
+    assert run.sent == [DEGRADED, ["tg-102"], DEGRADED]
+
+
+async def test_purge_runs_but_clears_no_dashboard_while_a_restored_alert_is_missing(monkeypatch):
     page = _page(
         OLD, (101, _alert_text("ניר עוז"), 600), (102, _alert_text("זרעית"), 500),
         (103, _clear_text("זרעית"), 400),
     )
     run = await _run(monkeypatch, [page] * 6, bad=lambda cities: "ניר עוז" in cities)
-    assert run.sent == [DEGRADED] * 6
-
-
-async def test_bad_alert_is_dropped_when_it_is_too_old_to_be_active(monkeypatch):
-    page = _page(OLD, (101, _alert_text("ניר עוז"), 1190))
-    run = await _run(monkeypatch, [page] * 5, bad=lambda _cities: True)
-    assert run.sent[0] == DEGRADED and run.sent[-3:] == [[], OPERATIONAL, OPERATIONAL]
-
-
-async def test_all_clear_applies_to_an_alert_that_is_still_tried_again(monkeypatch):
-    page = _page(OLD, (101, _alert_text("ניר עוז"), 600))
-    cleared = _page(OLD, (101, _alert_text("ניר עוז"), 600), (102, _clear_text("ניר עוז"), 0))
-    run = await _run(monkeypatch, [page, cleared, cleared], bad=lambda _cities: True)
-    assert run.sent[0] == DEGRADED and run.sent[-1] == OPERATIONAL
+    assert [m for m in run.sent if m != "history_sync"] == [DEGRADED] * 6  # no [] and no reset
+    run.db.save_alert.assert_awaited_once()
     assert not run.ws.active_events
 
 
-async def test_failed_restore_batch_is_not_lost(monkeypatch):
-    """The batch fails as a whole; the next OPERATIONAL must not say that nothing is active."""
+async def test_missing_alert_stops_counting_when_it_is_too_old_to_be_active(monkeypatch):
+    page = _page(OLD, (101, _alert_text("ניר עוז"), 1190))
+    run = await _run(monkeypatch, [page] * 5, bad=lambda _cities: True)
+    good = run.sent.index([])
+    assert good >= 2 and run.sent == [DEGRADED] * good + [[]] + [OPERATIONAL] * (5 - good)
+
+
+async def test_failed_restore_batch_releases_no_empty_list(monkeypatch):
     real, fail = ingest_module.ingest_relay_batch, iter([True])
 
     async def ingest(*args, **kwargs):
@@ -399,8 +490,8 @@ async def test_failed_restore_batch_is_not_lost(monkeypatch):
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(main_module, "ingest_relay_batch", ingest)
-    run = await _run(monkeypatch, [RESTORE] * 2)
-    assert run.sent == [DEGRADED, ["tg-101", "tg-102"], OPERATIONAL]
+    run = await _run(monkeypatch, [RESTORE] * 3)
+    assert run.sent == [DEGRADED] * 3
 
 
 async def test_bad_live_alert_recovers_after_the_source_stops_serving_it(monkeypatch):
@@ -418,31 +509,6 @@ async def test_half_registered_alert_is_broadcast(monkeypatch):
         bad=lambda cities: len(cities) == 2 and next(fail, False),
     )
     assert run.sent == [[], OPERATIONAL, ["tg-101", "tg-102"], DEGRADED, OPERATIONAL]
-
-
-async def test_end_of_a_live_alert_is_notified_while_a_restored_one_is_tried_again():
-    async def process(a_type, cities, **_kwargs):
-        if "זרעית" in cities:
-            raise ValueError("bad alert")
-        return {"category": a_type, "all_cities": [{"name": c, "coords": COORDS[c]} for c in cities]}
-
-    notifier = MagicMock(notify_kfar_kama_terminated=AsyncMock())
-    db = MagicMock(log_event=AsyncMock(), get_archived_alert_ids=AsyncMock(return_value=set()))
-    clear = {
-        "id": "tg-3", "type": "newsFlash", "cities": [], "instructions": "האירוע הסתיים",
-        "clearedCities": ["ניר עוז"],
-    }
-    batch = [
-        dict(_relay_alert("tg-1", "זרעית"), restored=True, postedAt=900),
-        _relay_alert("tg-2", "ניר עוז"), clear,
-    ]
-    failed = []
-    store = EventStore()
-    assert await ingest_module.ingest_relay_batch(
-        store, batch, MagicMock(), MagicMock(process=process), db, notifier, 1000, failed=failed
-    )
-    assert failed == batch[:1]
-    assert notifier.notify_kfar_kama_terminated.await_args.args[1] == "tg-2"
 
 
 # --- GET /
