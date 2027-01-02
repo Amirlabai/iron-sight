@@ -62,16 +62,23 @@ async function resetGetDistanceToActual() {
   vi.mocked(getDistance).mockImplementation(m.getDistance);
 }
 
+/**
+ * The app alerts when the person's position is unknown, so it is never silent by mistake. The
+ * backend still answers false, but is sent scope "all" until the app has a position.
+ */
+const DASHBOARD_DIFFERS = { radius_no_location: true };
+
 describe('matchesAlertScope', () => {
   describe('shared vector parity', () => {
     for (const case_ of vectors.matches) {
-      it(`should return ${case_.expect} when case ${case_.id}`, async () => {
+      const expected = DASHBOARD_DIFFERS[case_.id] ?? case_.expect;
+      it(`should return ${expected} when case ${case_.id}`, async () => {
         await resetGetDistanceToActual();
         const result = matchesAlertScope(case_.user, case_.event, {
           scope: case_.scope,
           radiusKm: case_.radiusKm,
         });
-        expect(result).toBe(case_.expect);
+        expect(result).toBe(expected);
       });
     }
   });
@@ -98,21 +105,27 @@ describe('matchesAlertScope', () => {
     expect(matchesAlertScope(null, ev, { scope: 'all' })).toBe(true);
   });
 
-  it('should return false when scope is radius and userLocation has fewer than two elements', async () => {
+  it('should return true when scope is radius and userLocation has fewer than two elements', async () => {
     await resetGetDistanceToActual();
     const ev = { id: 'x', category: 'missiles', clusters: [], all_cities: [] };
-    expect(matchesAlertScope([32.0], ev, { scope: 'radius', radiusKm: 10 })).toBe(false);
-    expect(matchesAlertScope([], ev, { scope: 'radius', radiusKm: 10 })).toBe(false);
+    expect(matchesAlertScope([32.0], ev, { scope: 'radius', radiusKm: 10 })).toBe(true);
+    expect(matchesAlertScope([], ev, { scope: 'radius', radiusKm: 10 })).toBe(true);
   });
 
-  it('should return false when scope is exact and userLocation is missing', async () => {
+  it('should return true when scope is exact and userLocation is missing', async () => {
     await resetGetDistanceToActual();
     const ev = {
       id: 'x',
       category: 'missiles',
       all_cities: [{ name: 'A', coords: [32.0, 34.0] }],
     };
-    expect(matchesAlertScope(null, ev, { scope: 'exact' })).toBe(false);
+    expect(matchesAlertScope(null, ev, { scope: 'exact' })).toBe(true);
+  });
+
+  it('should still return false for newsFlash and unknown scopes when userLocation is missing', () => {
+    const ev = { id: 'x', category: 'missiles', all_cities: [] };
+    expect(matchesAlertScope(null, { ...ev, category: 'newsFlash' }, { scope: 'radius' })).toBe(false);
+    expect(matchesAlertScope(null, ev, { scope: 'invalid' })).toBe(false);
   });
 
   it('should return false when scope is unknown string', async () => {

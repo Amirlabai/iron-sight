@@ -1,6 +1,7 @@
 import { getEventTargetPoints } from './mapGeometry';
 import { getDistance } from './geoUtils';
 import { pointInPolygon } from './geoPolygon';
+import { scopeNeedsLocation } from './locationStatus';
 
 export const EXACT_MATCH_KM = 1;
 export const DEFAULT_RADIUS_KM = 10;
@@ -42,7 +43,8 @@ export function matchesAlertScope(userLocation, event, prefs) {
   const scope = prefs?.scope || 'all';
   if (scope === 'all') return true;
 
-  if (!userLocation || userLocation.length < 2) return false;
+  // Distance cannot be judged without a position: alert rather than stay silent.
+  if (!userLocation || userLocation.length < 2) return scopeNeedsLocation(scope);
 
   if (scope === 'radius') {
     const radiusKm = prefs.radiusKm ?? DEFAULT_RADIUS_KM;
