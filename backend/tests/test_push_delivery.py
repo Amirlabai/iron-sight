@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import string
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -86,7 +87,7 @@ class FakeWebpush:
         self.calls.append(kwargs)
         if endpoint in self.gates:
             self.started[endpoint].set()
-            assert self.gates[endpoint].wait(5), "gate was never opened"
+            assert self.gates[endpoint].wait(DEADLINE), "gate was never opened"
         errors = self.errors.get(endpoint)
         if errors:
             raise errors.pop(0)
@@ -102,7 +103,26 @@ def fake():
         gate.set()
 
 
-async def _until(condition, timeout=3):
+# Ends a test that hangs. Long, because a loaded CI machine can be slow; no test waits for it.
+DEADLINE = 60
+
+
+def _give_up_only_on(monkeypatch, mgr, text):
+    """
+    Short send limit for hosts with `text` in the name. Other sends get DEADLINE, so that a
+    slow machine cannot make a healthy send look stuck. _send_one() reads the limit before
+    its first wait, so sends cannot see each other's value.
+    """
+    send_one = mgr._send_one
+
+    async def limited(subscription_info, payload, host):
+        monkeypatch.setattr(pm, "PUSH_SEND_LIMIT_SECONDS", 0.02 if text in host else DEADLINE)
+        await send_one(subscription_info, payload, host)
+
+    mgr._send_one = limited
+
+
+async def _until(condition, timeout=DEADLINE):
     deadline = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < deadline, "condition not reached in time"
@@ -159,7 +179,7 @@ class TestConcurrency:
                 running += 1
                 peak = max(peak, running)
             try:
-                all_ten.wait(2)
+                all_ten.wait(DEADLINE)
             finally:
                 with lock:
                     running -= 1
@@ -334,7 +354,7 @@ class TestDeadHost:
                         too_many.append(endpoint)
                     except threading.BrokenBarrierError:
                         pass
-                assert release.wait(5)
+                assert release.wait(DEADLINE)
                 raise ConnectionError("timeout")
             finally:
                 with lock:
@@ -347,7 +367,8 @@ class TestDeadHost:
             run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
             try:
                 await _until(lambda: len(sent) == 30)  # all healthy phones, none released
-                assert dead_running == pm.PUSH_HOST_LIMIT < pm.PUSH_CONCURRENCY
+                await _until(lambda: dead_running == pm.PUSH_HOST_LIMIT)
+                assert mgr._slots["dead.example"] == pm.PUSH_HOST_LIMIT < pm.PUSH_CONCURRENCY
             finally:
                 release.set()
             await run
@@ -358,7 +379,9 @@ class TestDeadHost:
 
 class TestStuckSend:
     @pytest.mark.parametrize("slots", [2, 10])  # 2: the stuck host can hold every slot
-    async def test_stuck_host_gives_back_slots_and_gets_no_third_send(self, caplog, slots):
+    async def test_stuck_host_gives_back_slots_and_gets_no_third_send(
+        self, caplog, monkeypatch, slots
+    ):
         never, lock, calls, sent = threading.Event(), threading.Lock(), [], []
 
         def send(subscription_info, data, **_):
@@ -366,28 +389,29 @@ class TestStuckSend:
             if "stuck" in endpoint:
                 with lock:
                     calls.append(endpoint)
-                never.wait(10)
+                never.wait(DEADLINE)
             sent.append((endpoint, alert))
 
         stuck = [f"https://stuck.example/{i}" for i in range(6)]
         healthy = [f"https://ok.example/{i}" for i in range(3)]
         mgr = _manager([_sub(e) for e in stuck + healthy])
-        with patch(WEBPUSH, send), patch.object(pm, "PUSH_SEND_LIMIT_SECONDS", 0.05), \
-                patch.object(pm, "PUSH_CONCURRENCY", slots):
+        _give_up_only_on(monkeypatch, mgr, "stuck")
+        with patch(WEBPUSH, send), patch.object(pm, "PUSH_CONCURRENCY", slots):
             run = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
             try:
                 await _until(lambda: {(e, "a") for e in healthy} <= set(sent))
                 await _until(lambda: mgr._stuck["stuck.example"] == 2)
                 await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
                 await _until(lambda: {(e, "b") for e in healthy} <= set(sent))
-                assert len(calls) == 2
-                assert not mgr._slots
+                await _until(lambda: not mgr._slots)  # the loop hears of a finished send later
+                await _until(lambda: len(calls) == 2)  # a given-up thread can start late
+                assert mgr._stuck == {"stuck.example": 2}  # no third send, started or not
                 assert caplog.text.count("PUSH_HOST_STUCK") == 1
                 assert "PUSH_SEND_FAIL: host=stuck.example TimeoutError" in caplog.text
             finally:
                 never.set()
             # The host ends its sends: its phones are served, without a new broadcast.
-            await asyncio.wait_for(run, 5)
+            await asyncio.wait_for(run, DEADLINE)
         assert {(e, a) for e in stuck for a in "ab"} <= set(sent)
 
     @pytest.mark.parametrize("dead_first", [True, False])
@@ -403,7 +427,7 @@ class TestStuckSend:
                 with lock:
                     dead_running += 1
                     dead_peak = max(dead_peak, dead_running)
-                never.wait(10)
+                never.wait(DEADLINE)
                 raise ConnectionError("x")
             sent.append((endpoint, json.loads(data)["alertId"]))
 
@@ -432,7 +456,7 @@ class TestStuckSend:
             await mgr.notify_matching_subscriptions([_event()])
         assert fake.sent[0] == (FCM, "live-1")
 
-    async def test_host_that_stops_answering_loses_its_slots(self):
+    async def test_host_that_stops_answering_loses_its_slots(self, monkeypatch):
         """It answers once, then never again: other hosts and the thread count are safe."""
         never, lock, calls, sent = threading.Event(), threading.Lock(), [], []
 
@@ -441,15 +465,17 @@ class TestStuckSend:
             if "once" in endpoint and alert != "a":
                 with lock:
                     calls.append(endpoint)
-                never.wait(10)
+                never.wait(DEADLINE)
             sent.append((endpoint, alert))
 
         healthy = [f"https://ok.example/{i}" for i in range(20)]
         mgr = _manager([_sub(f"https://once.example/{i}") for i in range(20)]
                        + [_sub(e) for e in healthy])
         events = [_event("a")]
-        with patch(WEBPUSH, send), patch.object(pm, "PUSH_SEND_LIMIT_SECONDS", 0.05):
+        with patch(WEBPUSH, send):
             await mgr.notify_matching_subscriptions(events)
+            assert "once.example" in mgr._proven_hosts
+            _give_up_only_on(monkeypatch, mgr, "once")
             run = None
             try:
                 for alert in "bcd":
@@ -465,7 +491,7 @@ class TestStuckSend:
                 never.set()
             await run
 
-    async def test_total_limit_for_sends_that_do_not_end(self, caplog):
+    async def test_total_limit_for_sends_that_do_not_end(self, caplog, monkeypatch):
         never, lock, calls, sent = threading.Event(), threading.Lock(), [], []
 
         def send(subscription_info, data, **_):
@@ -473,22 +499,23 @@ class TestStuckSend:
             if "dead" in endpoint:
                 with lock:
                     calls.append(endpoint)
-                never.wait(10)
+                never.wait(DEADLINE)
             sent.append((endpoint, json.loads(data)["alertId"]))
 
         mgr = _manager([_sub(f"https://dead{i}.example/x") for i in range(30)] + [_sub(FCM)])
         mgr._host_answered("fcm.googleapis.com")
+        _give_up_only_on(monkeypatch, mgr, "dead")
         limit = 6
-        with patch(WEBPUSH, send), patch.object(pm, "PUSH_SEND_LIMIT_SECONDS", 0.02), \
-                patch.object(pm, "PUSH_STUCK_TOTAL_LIMIT", limit):
+        with patch(WEBPUSH, send), patch.object(pm, "PUSH_STUCK_TOTAL_LIMIT", limit):
             run = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
             try:
                 await _until(lambda: mgr._stuck.total() >= limit and not mgr._slots)
-                before = len(calls)
+                before = mgr._stuck.total()
+                await _until(lambda: len(calls) == before)  # a given-up thread can start late
                 mgr._proven_hosts.clear()  # answered before, then had one timeout
                 await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
                 await _until(lambda: (FCM, "b") in sent and not mgr._slots)
-                assert len(calls) == before < limit + pm.PUSH_UNPROVEN_TOTAL_LIMIT
+                assert len(calls) == mgr._stuck.total() == before < limit + pm.PUSH_UNPROVEN_TOTAL_LIMIT
                 assert caplog.text.count("PUSH_STUCK_LIMIT") == 1
             finally:
                 await mgr.notify_matching_subscriptions([])
@@ -519,17 +546,14 @@ class TestStuckSend:
         run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
         await _until(lambda: mgr._queue)
         await mgr.notify_matching_subscriptions([])
-        await asyncio.wait_for(run, 1)
+        await asyncio.wait_for(run, DEADLINE)
         assert not fake.calls
 
 
-# Forms in which two URL parsers can find different hosts, or a port that is not the usual one.
-AMBIGUOUS_ENDPOINTS = [
-    "https://one.example\\@two.example/x", "https://one.example@two.example/x",
-    "https://one.example:443@two.example/x", "https://two.example:81/x", "https://two.example:/x",
-    "https://two.example/a b", "https://two.example/a\\b", "https://two.example/x\n",
-    "https://two.example\t/x", " https://two.example/x", "https://two.example/\x7f",
-    "https://two%2eexample/x", "https://tw\u00f6.example/x",
+INVALID_ENDPOINTS = [
+    "https://two.example:81/x", "https://two.example:/x", "https://two.example/a b",
+    "https://two.example/x\n", "https://two.example\t/x", " https://two.example/x",
+    "https://two.example/\x7f", "https://tw\u00f6.example/x",
 ]
 # Form of the endpoints that browsers give, with made-up tokens.
 BROWSER_ENDPOINTS = {
@@ -551,8 +575,8 @@ class TestEndpointHost:
 
     @pytest.mark.parametrize("endpoint", [
         *BROWSER_ENDPOINTS, "https://two.example:443/x", "https://TWO.example/x",
-        "https://two.example?x@one.example", "https://two.example#@one.example/x",
-        "https://two.example/@one.example:81/x", "https://two.example", "https://10.0.0.1/x",
+        "https://two.example?x", "https://two.example#x", "https://two.example",
+        "https://10.0.0.1/x",
     ])
     def test_counted_host_is_the_host_that_requests_connects_to(self, endpoint):
         seen = []
@@ -568,8 +592,16 @@ class TestEndpointHost:
                 session.post(endpoint, data=b"1", timeout=1)
         assert seen == [(pm._endpoint_host(endpoint), 443)]
 
-    async def test_skipped_rows_do_not_count_for_another_host(self, fake):
-        rows = [_sub(e) for e in AMBIGUOUS_ENDPOINTS] + [_sub("https://two.example/ok")]
+    def test_each_character_is_allowed_only_where_browsers_use_it(self):
+        letters = set(string.ascii_letters + string.digits)
+        every = [chr(code) for code in range(256)]
+        in_host = {c for c in every if pm._endpoint_host(f"https://two{c}example/x")}
+        assert in_host == letters | set(".-/?#")
+        in_path = {c for c in every if pm._endpoint_host(f"https://two.example/a{c}b")}
+        assert in_path == letters | set(string.punctuation) - {"\\"}
+
+    async def test_invalid_stored_rows_are_skipped(self, fake):
+        rows = [_sub(e) for e in INVALID_ENDPOINTS] + [_sub("https://two.example/ok")]
         mgr = _manager(rows)
         await mgr.notify_matching_subscriptions([_event()])
         assert fake.sent == [("https://two.example/ok", "live-1")]
@@ -589,7 +621,7 @@ class TestBadData:
 
     @pytest.mark.parametrize("endpoint", [
         {"a": 1}, ["https://push.example/x"], 5, "", "push.example/x", "http://push.example/x",
-        "https://", "https://[bad/x", *AMBIGUOUS_ENDPOINTS,
+        "https://", "https://[bad/x", *INVALID_ENDPOINTS,
     ])
     async def test_malformed_endpoint_is_refused_before_the_database(self, endpoint):
         db = MagicMock()
@@ -686,7 +718,7 @@ class TestFirstRead:
     async def test_failed_first_read_is_tried_again_without_a_new_broadcast(self, fake):
         mgr = _manager([_sub(FCM), _sub(APPLE)])
         self._fail_reads(mgr, 3)
-        await asyncio.wait_for(mgr.notify_matching_subscriptions([_event()]), 3)
+        await asyncio.wait_for(mgr.notify_matching_subscriptions([_event()]), DEADLINE)
         assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
 
     async def test_slow_first_read_gets_more_time(self, fake):
@@ -711,7 +743,7 @@ class TestFirstRead:
             {"subscription": {"endpoint": FCM, "keys": {"p256dh": "a", "auth": "b"}}})
         assert ok
         self._fail_reads(mgr, 1)
-        await asyncio.wait_for(mgr.notify_matching_subscriptions([_event()]), 3)
+        await asyncio.wait_for(mgr.notify_matching_subscriptions([_event()]), DEADLINE)
         assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
 
     async def test_phone_deleted_during_a_read_stays_deleted(self, fake):
@@ -750,7 +782,8 @@ class TestSubscriberListFallback:
 
         mgr.db.list_push_subscriptions.side_effect = broken_read
         with patch.object(pm, "PUSH_DB_TIMEOUT_SECONDS", 0.01):
-            await asyncio.wait_for(mgr.notify_matching_subscriptions([_event("a"), _event("b")]), 3)
+            await asyncio.wait_for(
+                mgr.notify_matching_subscriptions([_event("a"), _event("b")]), DEADLINE)
         assert sorted(s for s in fake.sent if s[1] == "b") == [(FCM, "b"), (APPLE, "b")]
         assert len(fake.sent) == 5  # "a" three times, "b" twice: nothing repeated
         assert "PUSH_SUBS_FALLBACK" in caplog.text
@@ -762,7 +795,7 @@ class TestSubscriberListFallback:
             run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
             await _until(lambda: caplog.text.count("PUSH_SUBS_READ_FAIL") >= 2)
             await mgr.notify_matching_subscriptions([])
-            await asyncio.wait_for(run, 1)
+            await asyncio.wait_for(run, DEADLINE)
         assert not fake.sent
 
     async def test_changed_location_is_used_by_the_fallback(self, fake):
@@ -809,7 +842,7 @@ class TestBroadcast:
             with patch.object(main_module, "build_merged_payloads", AsyncMock(return_value=shown)):
                 await asyncio.wait_for(main_module._broadcast_multi_alert(
                     MagicMock(broadcast=AsyncMock()), EventStore(), None, push_manager, telegram,
-                ), 1)
+                ), DEADLINE)
 
         run.telegram = telegram
         return run
@@ -851,7 +884,7 @@ class TestBroadcast:
         mgr = _manager([_sub(FCM)])
         await broadcast(mgr)
         await _until(fake.started[FCM].is_set)
-        await asyncio.wait_for(main_module._drain_push_tasks(mgr, timeout=0.05), 1)
+        await asyncio.wait_for(main_module._drain_push_tasks(mgr, timeout=0.05), DEADLINE / 2)
         assert not gate.is_set()  # shutdown did not wait for the thread
         assert not main_module._push_tasks and not mgr._tasks
         threads = [t for t in threading.enumerate() if t.name == "push"]

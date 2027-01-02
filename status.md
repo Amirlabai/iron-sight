@@ -55,6 +55,8 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - Log: one `PUSH_FANOUT` line per burst of sends (sent, failed, removed, duration). With a stuck host it comes only when its sends or the events end. Endpoints are not logged.
 - Test: `tests/test_push_delivery.py`.
 - [ ] After deploy, confirm a real push on two phone brands (different push hosts).
+- [ ] After deploy, look in the log for `PUSH_SUB_SKIPPED`: these stored subscriptions are not served, because their address is not in the plain form that browsers give (for example another port than 443).
+- [ ] Several push hosts that answer slowly (about 11 s) can delay the other phones by up to 2 minutes.
 - [ ] A failed send (timeout, 429, 5xx) is tried again only when the alert next changes, not by a timer.
 - [ ] A deploy during an alert can cut off pushes that are being sent (no SIGTERM handler).
 
