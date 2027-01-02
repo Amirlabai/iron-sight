@@ -175,8 +175,33 @@ async def main():
 
                 await asyncio.sleep(POLL_INTERVAL)
     finally:
+        await _drain_push_tasks(push_manager)
         await telegram_notifier.close()
         await ws.stop()
+
+
+_push_tasks = set()  # running push fan-outs; asyncio itself keeps only a weak reference
+PUSH_DRAIN_SECONDS = 12  # as long as one push send may take
+
+
+async def _push_fanout(push_manager, events, active_events):
+    try:
+        await push_manager.notify_matching_subscriptions(events, active_events)
+    except Exception as e:
+        logger.error(f"PUSH_FANOUT_FAIL: {e}", exc_info=True)
+
+
+async def _drain_push_tasks(push_manager, timeout=PUSH_DRAIN_SECONDS):
+    """Shutdown: let running sends finish, cancel what is left, then close push."""
+    if _push_tasks:
+        _, pending = await asyncio.wait(set(_push_tasks), timeout=timeout)
+        if pending:
+            logger.warning("PUSH_DRAIN_TIMEOUT: cancelling the remaining pushes")
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        _push_tasks.difference_update({t for t in _push_tasks if t.done()})
+    push_manager.close()
 
 
 async def _broadcast_multi_alert(ws, store, engine, push_manager=None, telegram_notifier=None):
@@ -201,8 +226,12 @@ async def _broadcast_multi_alert(ws, store, engine, push_manager=None, telegram_
     await ws.broadcast(payload)
 
     push_events = [e for e in events_list if not e.get("is_simulation")]
-    if push_manager and push_events:
-        await push_manager.notify_matching_subscriptions(push_events, store.active_events)
+    if push_manager:
+        # In the background: polling for new alerts must not wait for the phones.
+        # Also with no events left, so that a waiting push for an ended event is dropped.
+        task = asyncio.create_task(_push_fanout(push_manager, push_events, store.active_events))
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
 
     if telegram_notifier and events_list:
         active_ids = collect_active_track_ids(events_list, store.active_events)

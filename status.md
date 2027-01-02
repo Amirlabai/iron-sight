@@ -31,6 +31,20 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - Regression test: `tests/test_all_clear_regression.py` replays the real posts of 2027-01-02, 01:58 to 02:47.
 - [ ] Alerts posted while the backend restarts appear on the map but send no notification.
 
+### Push notifications were lost without a trace (2027-01-02)
+
+- Cause: all subscribers shared one VAPID claims dict, so only the first push host got a valid token. Messages had no TTL and no timeout, were sent one at a time inside the polling loop, and one unexpected error stopped all later sends.
+- `push_manager.py`: new claims for each send, TTL 120 s, `Urgency: high`, and 10 sends at once in their own threads. Each wait for the push host has a 10 s limit, and the whole send has a 12 s limit. An error stays with its subscriber: a malformed stored subscription no longer stops the others, and a push host that never finishes its reply no longer holds up other phones. Only 404/410 removes a subscription.
+- `main.py`: push runs in the background, so polling and Telegram do not wait for it. On Ctrl+C it gets 12 seconds to finish. A platform stop (SIGTERM) ends the process at once and skips this, as before.
+- The newest state wins: a broadcast replaces the messages to send, it does not queue a copy. Each phone has one send at a time, and its next message is chosen when a slot is free. An ended event is not sent. New events go before updates of a known event.
+- One push host gets at most 8 of the 10 slots, and 2 until it answers a send or after a timeout. It gets no new sends while 2 or more given-up sends still run (`PUSH_HOST_STUCK` in the log).
+- If the database does not return the subscribers in 5 seconds, the last good list is used. The first read after a start gets 30 seconds and is repeated every 3 seconds while events are active.
+- Log: one `PUSH_FANOUT` line per burst of sends (sent, failed, removed, duration). Endpoints are not logged.
+- Test: `tests/test_push_delivery.py`.
+- [ ] After deploy, confirm a real push on two phone brands (different push hosts).
+- [ ] A failed send (timeout, 429, 5xx) is tried again only when the alert next changes, not by a timer.
+- [ ] A deploy during an alert can cut off pushes that are being sent (no SIGTERM handler).
+
 ### Missile event clustering: one barrage is one event (2027-01-02)
 
 - Cause: the Telegram channel splits a barrage into many posts. The merge rule used area names that are not in the city data, needed equal guessed origins, and measured center to center.
