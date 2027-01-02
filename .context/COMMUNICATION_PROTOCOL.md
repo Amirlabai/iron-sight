@@ -67,8 +67,8 @@ Whether the backend can really read its alert source.
     *   `last_good_fetch`: time of the last successful read of the source, or `null`.
 *   **The HTTP status is always 200**, also when `DEGRADED`. The host can use this path to decide on a restart, and a restart during a source outage would drop every WebSocket. An uptime monitor must check the body for `"status": "OPERATIONAL"`, not the HTTP status.
 *   **`DEGRADED`** means one of:
-    *   Relay: timeout, connection error, a status other than 200, or a reply that is not JSON. At the first failure.
-    *   Telegram: no successful fetch for 30 s (or none yet after a start). A page without any recognisable post (changed markup, error or consent page with HTTP 200) is a failed fetch, not "no alerts".
+    *   Relay: timeout, connection error, a status other than 200, a reply that is not JSON, or a reply with entries of which none is an object. At the first failure.
+    *   Telegram: no successful fetch for 30 s (or none yet after a start). A page without any recognisable post (changed markup, error or consent page with HTTP 200) is a failed fetch, not "no alerts". If a second page (burst gap, or older posts after a start) fails twice, the alerts from the first page are served without it; such a poll does not count as a successful fetch.
     *   The alerts were read but could not all be processed or sent to the dashboards.
     *   No alert source is configured.
-*   A failed read changes nothing in the active alerts. One alert that cannot be processed does not stop the others. If it was restored after a start, it is tried again at each poll until it is 20 minutes old, and `DEGRADED` stays until then.
+*   A failed read changes nothing in the active alerts. One alert that cannot be processed does not stop the others. If it was being restored after a start, it is not tried again, because it can have ended meanwhile: the list does not contain it, so a dashboard that showed it loses it when the next list with other alerts arrives. `DEGRADED` stays until the alert is 20 minutes old, and no empty list or `reset` is sent while the first `OPERATIONAL` is still due.

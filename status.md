@@ -33,10 +33,12 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 - Cause: a relay timeout or an error during ingest sent no health message, a Telegram page without posts counted as "no alerts", and `GET /` always said OPERATIONAL.
 - `main.py`: one health message after each poll, whatever happened. DEGRADED when the read, the ingest or the alert broadcast failed, and when no source is configured. A failed alert broadcast is repeated at the next poll.
-- `telegram_source.py`: a page without any post is a failed fetch. The last post number and the restore after a start do not change.
-- `relay_ingest.py`: one bad alert no longer loses the others. A restored alert that failed is tried again at each poll until it is 20 minutes old. Until then the status is DEGRADED, and no empty list is sent before the first OPERATIONAL.
+- `telegram_source.py`: a page without any post is a failed fetch. The last post number and the restore after a start do not change. A second page (burst gap, older posts) that fails costs one poll; then the alerts from the first page are served without it.
+- `relay_ingest.py`: one bad alert no longer loses the others. If one alert that is restored after a start cannot be processed, the list sent to dashboards does not contain it: an open dashboard that showed it loses it when a list with other alerts arrives. It is not tried again, because it can have ended meanwhile. The status is DEGRADED ("No live data") until that alert is 20 minutes old, also if it ended earlier. Until then no empty list is sent.
 - `ws_manager.py`: `GET /` gives the real status (STARTING before the first poll), the source, and the time of the last good read. Always HTTP 200.
-- Test: `tests/test_source_health.py`.
+- Test: `tests/test_source_health.py`. Its Telegram pages are built for the parser, because the repository has no saved real page: a change in the real page format is not covered. Nothing was run against the real Telegram page, a real database or the hosting platform's health check.
+- [ ] After a restart with only ended alerts, OPERATIONAL goes out one poll (about 3 s) before the empty list.
+- [ ] If the older Telegram pages stay unreadable after a restart, alerts that are only on those pages are not restored.
 - [ ] Set the uptime monitor to check the body of `GET /` for `"status": "OPERATIONAL"`, not the HTTP status.
 
 ### Push notifications were lost without a trace (2027-01-02)
