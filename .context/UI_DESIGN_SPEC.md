@@ -38,6 +38,8 @@ This document defines the mandatory UI design standards and color palettes for t
 ### **B. TACTICAL HEADER**
 *   **Status Pill**: Dynamic status indicator (`online`, `degraded`, `offline`).
 *   **Uplink Identity**: Explicitly labels the current telemetry source (e.g., `LIVE INTERCEPT: Scout-HL`).
+*   **No live data strip** (`NoLiveDataBanner.jsx`): orange (`#ff944d`, light theme `#c2410c`) strip under the header row in every view mode, with the time of the last good update (Israel time). It is in the page flow, not over the map, so it never covers an alert. Alerts already on the map stay.
+*   **Connecting**: grey pill between page load and the first `health_status` (maximum 15 s). It is neither a warning nor "live". A failed connection shows the strip at once.
 *   **Mute Toggle**: Global audio control for tactical alerts.
 
 ### **C. INTELLIGENCE MAP (Leaflet Engine)**
@@ -47,6 +49,7 @@ This document defines the mandatory UI design standards and color palettes for t
 
 ### **D. COMMAND SIDEBAR**
 *   **Live Intercept**: Total clusters, target count, and real-time alert feed.
+*   **Counters without live data**: a dimmed dash replaces zero. Real counts keep their full strength. Only a live feed may show `0` or `MONITORING AIRSPACE`.
 *   **Mission Archive**: Historical rewind list with date/time metadata.
 *   **Tactical Sandbox**: Multi-region city picker for hypothetical threat analysis.
 

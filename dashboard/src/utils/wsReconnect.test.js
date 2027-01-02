@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   getWsReconnectDelayMs,
   WS_RECONNECT_MAX_MS,
@@ -30,6 +30,20 @@ describe('getWsReconnectDelayMs', () => {
 describe('consumeWsReconnectDelayMs', () => {
   beforeEach(() => {
     resetWsFailStreak();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('adds 0 to 50% so that dashboards do not reconnect together', () => {
+    Math.random.mockReturnValue(0.5);
+    expect(consumeWsReconnectDelayMs()).toBe(3750);
+    Math.random.mockReturnValue(1);
+    expect(consumeWsReconnectDelayMs()).toBe(4500);
+    _setWsFailStreakForTests(10);
+    expect(consumeWsReconnectDelayMs()).toBe(90_000);
   });
 
   it('returns flat 3s delays then backoff and increments streak', () => {

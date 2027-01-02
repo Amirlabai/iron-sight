@@ -24,6 +24,19 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] After the deploy: confirm `POST_ARCHIVE: N posts saved` in the Render log and run the replay script with MongoDB as the source.
 - [ ] A lone alert with few towns near a large barrage can still get a wrong Gaza origin.
 
+### No live data warning and ghost alerts (2027-01-02)
+
+- Cause: the dashboard showed "MONITORING AIRSPACE" and 0 / 0 / 0 also when it had no connection or no data. On connect the server did not send an empty alert list, so an ended alert could stay on the map after a reconnect.
+- `liveFeed.js`, `useLiveFeed.js`: one "no live data" state: socket closed, health not OPERATIONAL, or no `health_status` for 15 s.
+- `NoLiveDataBanner.jsx`, `Sidebar.jsx`, `App.jsx`: an orange strip under the header in every view, also on phones, with the time of the last good update. A dash replaces zero; real counts and alerts on the map stay as they are.
+- `ws_manager.py`: on connect the server sends the alert list, also when it is empty, before the history. After a restart it sends no empty list until the first OPERATIONAL health message (`source_read`), so a restart does not clear real alerts.
+- `telegram_source.py`: a first poll longer than 30 s no longer counts as unhealthy, which lost the restored alerts.
+- `TacticalProvider.jsx`: the server list replaces the old list. A socket that is silent for 45 to 60 s is closed and opened again. Reconnect delays have a random part, and the server reuses the last alert list, so that many dashboards can reconnect together.
+- Tests: `tests/test_ws_connect_sync.py`, `tests/test_telegram_source.py`, `liveFeed.test.js`, `App.liveFeed.test.jsx`.
+- [ ] If the first poll after a restart succeeds but ingesting one alert raises, the restored alerts can be lost, and dashboards are then told that the list is empty. Planned for the source-health branch.
+- [ ] Relay mode has no restore at start: after a restart the list is only what the relay returns.
+- [ ] In relay mode one relay timeout can leave up to 16 s between two health messages, so the warning can show for a moment.
+
 ### All-clear by region and restart recovery (2027-01-02)
 
 - Cause: one all-clear comes in several posts, one for each region. The backend ended an alert only if one post cleared all its towns, so cleared alerts stayed until the 20-minute timeout.

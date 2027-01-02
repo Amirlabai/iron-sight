@@ -206,7 +206,8 @@ class TelegramAlertSource:
             self.last_fetch = now
             try:
                 await self._ingest(session, now)
-                self.last_ok, self.last_error = now, None
+                # Not `now`: a slow first poll would count as unhealthy and lose its batch.
+                self.last_ok, self.last_error = time.time(), None
             except Exception as e:  # network, throttling, markup change
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.warning(f"TELEGRAM_FETCH_FAILED: {self.last_error}")

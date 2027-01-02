@@ -1,0 +1,65 @@
+/* Warning strip under the header row, in every view. It is in the page flow on
+   purpose: an overlay would cover the north of the map, and alerts in it. */
+.premium-header.has-no-data {
+    flex-shrink: 0;
+    height: auto;
+}
+
+@media (min-width: 1025px) {
+    .premium-header.has-no-data .header-bar {
+        height: 80px;
+    }
+}
+
+.no-data-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 2px 16px;
+    margin: 0 -40px;
+    padding: 10px 40px;
+    background: rgba(255, 148, 77, 0.1);
+    color: #ff944d;
+    border-top: 1px solid #ff944d;
+    line-height: 1.35;
+}
+
+.no-data-banner__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+}
+
+.no-data-banner__detail {
+    color: var(--text-main);
+    font-size: 13px;
+    letter-spacing: 0.5px;
+}
+
+html[data-theme='light'] .no-data-banner {
+    background: rgba(194, 65, 12, 0.1);
+    color: #c2410c;
+    border-color: #c2410c;
+}
+
+@media (max-width: 1024px) {
+    .no-data-banner {
+        gap: 2px 12px;
+        margin: 0 -10px;
+        padding: 6px 10px;
+    }
+
+    .no-data-banner__title {
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    .no-data-banner__detail {
+        font-size: 12px;
+        letter-spacing: 0.25px;
+    }
+}

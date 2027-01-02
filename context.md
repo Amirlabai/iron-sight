@@ -53,7 +53,7 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 ### Backend modules
 
 - `src/core/` — `event_store.py` (stub+master), `lifecycle.py`, `relay_ingest.py`, `missile_origins.py`, clustering/PCA, multi-threat processing; `origin_replay.py` for dev step-through trace.
-- `src/api/` — WebSocket sync, REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
+- `src/api/` — WebSocket sync (`source_read`: no empty alert list before the first good read after a start), REST history/cities, push routes; `history_operator.py` shared routes; `operator_main.py` slim server for archive tools.
 - `src/utils/` — trajectory helpers, `archive_normalize.py` (legacy missile archive rebuild).
 - Geodata — `tactical_borders.json` (visuals), `calculation_borders.json` (logic), `cities.json` / `polygons.json` (city boundaries).
 - Push delivery (`push_manager.py`): runs in the background, so polling does not wait for it. Up to 10 sends at once, TTL 120 s, `Urgency: high`, limits of 10 s for each wait and 12 s for the whole send. The newest state wins: a broadcast replaces the messages to send, and each phone has one send at a time, chosen when a slot is free (new events first, ended events never). One push host gets at most 8 of 10 slots, 2 until it answers a send or after a timeout, and no new sends while 2 or more given-up sends still run. Hosts without an answer to their last send share 4 slots, and 2 of these are kept for them. From 50 given-up sends on, only hosts that answered before get sends. If the subscriber read fails or takes over 5 s, the last good list is used; the first read after a start gets 30 s and is repeated 3 s after each failure while events are active. An endpoint must be a plain `https://` address on port 443; a malformed stored subscription is skipped. Only 404/410 removes a subscription. Pushes in progress get 12 s to finish on Ctrl+C; a platform stop (SIGTERM) skips this. One `PUSH_FANOUT` log line per burst of sends, when the sends or the events end; logs show the push host, never the endpoint.
@@ -72,6 +72,7 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 | Path | Role |
 |------|------|
 | `context/TacticalProvider.jsx` | Global state, WS lifecycle, audio |
+| `utils/liveFeed.js`, `hooks/useLiveFeed.js` | Live / connecting / no-live-data state; time limits (15 s health, 45 to 60 s silent socket) |
 | `utils/constants.js` | Env, WS URLs, colors, geodata |
 | `components/Map/MapViewer.jsx` | Leaflet container |
 | `components/Map/ThreatOverlay.jsx` | Clusters, trajectories, boundaries |

@@ -25,6 +25,11 @@ class WebSocketManager:
         self.clients = set()
         self.app = web.Application(middlewares=[http_observability_middleware])
         self.active_events = {}  # Mirrors main.py's active_events for late-joiner sync
+        # After a restart active_events is empty because nothing was read yet, not because
+        # there are no alerts. Until the first good read, no empty list is sent.
+        self.source_read = False
+        # (active_events object, events) of the last multi_alert broadcast, reused on connect.
+        self._last_alert_list = (None, [])
 
         self.cors = aiohttp_cors.setup(self.app, defaults={
             origin: aiohttp_cors.ResourceOptions(
@@ -139,6 +144,26 @@ class WebSocketManager:
             logger.error(f"PUSH_UNSUBSCRIBE_ERROR: {e}", exc_info=True)
             return web.json_response({"error": str(e)}, status=500)
 
+    async def _send_active_alerts(self, ws):
+        """The client replaces its list with this one, so a known-empty list is sent too."""
+        events_list, built_from = [], None
+        while built_from is not self.active_events:
+            # Rebuild if the alerts changed meanwhile: a newer list is then already broadcast.
+            built_from = self.active_events
+            broadcast_from, broadcast_list = self._last_alert_list
+            if not built_from:
+                events_list = []
+            elif broadcast_from is built_from:
+                # A build is slow in a barrage, and many dashboards can connect together.
+                events_list = broadcast_list
+            else:
+                events_list = await build_merged_payloads(built_from, self.engine, threshold_km=15)
+        if events_list or self.source_read:
+            await ws.send_str(json.dumps({
+                "type": "multi_alert",
+                "events": events_list,
+            }, ensure_ascii=False))
+
     async def ws_handler(self, request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
@@ -148,6 +173,12 @@ class WebSocketManager:
         active_count = len(self.active_events)
 
         try:
+            # First, and on its own: history must not delay the alerts, nor fail with them.
+            try:
+                await self._send_active_alerts(ws)
+            except Exception as e:
+                logger.error(f"WS_ALERT_LIST_FAILURE: {e}", exc_info=True)
+
             history, has_more = await self.db.get_consolidated_history_page(limit=50, slim=True)
             history_rows = len(history)
             await ws.send_str(json.dumps({
@@ -156,14 +187,6 @@ class WebSocketManager:
                 "has_more": has_more,
                 "version": self.version,
             }))
-
-            if self.active_events:
-                events_list = await build_merged_payloads(self.active_events, self.engine, threshold_km=15)
-                if events_list:
-                    await ws.send_str(json.dumps({
-                        "type": "multi_alert",
-                        "events": events_list,
-                    }, ensure_ascii=False))
             log_ws_session(
                 event="CONNECT",
                 client_count=len(self.clients),
@@ -198,6 +221,21 @@ class WebSocketManager:
             return web.json_response({"error": str(e)}, status=500)
 
     async def broadcast(self, data):
+        if data.get("type") == "multi_alert":
+            self._last_alert_list = (self.active_events, data["events"])
+        first_read = (
+            not self.source_read
+            and data.get("type") == "health_status"
+            and data.get("status") == "OPERATIONAL"
+        )
+        if first_read:
+            # Set before any await: a client that connects now gets the list itself.
+            self.source_read = True
+            if not self.active_events:
+                await self._send_to_all({"type": "multi_alert", "events": []})
+        await self._send_to_all(data)
+
+    async def _send_to_all(self, data):
         if not self.clients: return
         message = json.dumps(data, ensure_ascii=False)
         for client in list(self.clients):
