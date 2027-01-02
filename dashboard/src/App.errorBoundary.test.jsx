@@ -153,6 +153,62 @@ describe('one part breaks during a live alert', () => {
     expect(strips()).toContain('Not working: top bar, map');
   });
 
+  const ODD = { ...ALERT, id: 'odd', title: { he: 'x' } }; // an object as title breaks the list
+  const openSheet = () => act(async () => document.querySelector('.live-alert-line').click());
+
+  it('the alert list comes back with the next good alert', async () => {
+    await openPage();
+    await receive(alerts(ODD));
+    expect(strips()).toContain('Not working: alert list');
+    await receive(alerts());
+    expect(strips()).toBe('');
+    await receive(alerts({ ...ALERT, id: 'good' }));
+    expect(shown['alert list']()).toBe(true);
+    expect(strips()).toBe('');
+  });
+
+  it('the map comes back with the next list of alerts', async () => {
+    await openPage();
+    broken.add('map');
+    await receive(alerts(ALERT));
+    expect(shown.map()).toBe(false);
+    broken.delete('map');
+    await receive(alerts(ALERT));
+    expect(shown.map()).toBe(true);
+    expect(strips()).toBe('');
+  });
+
+  it('a list that keeps failing is tried once per update', async () => {
+    await openPage();
+    await receive(alerts(ODD));
+    const caught = () => console.error.mock.calls.filter(([m]) => m === 'UI_PART_STOPPED: alert list').length;
+    const before = caught();
+    await receive(alerts(ODD));
+    expect(caught()).toBe(before + 1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(caught()).toBe(before + 1);
+    expect(strips()).toContain('Not working: alert list');
+  });
+
+  it('a tap on the live alert line with a stopped list says what happened', async () => {
+    await openPage();
+    await receive(alerts(ODD));
+    expect(document.querySelector('.sidebar')).toBeNull();
+    await openSheet();
+    expect(text('.sidebar')).toContain('ALERT LIST STOPPEDAlerts may be missing');
+    expect(document.querySelector('.sidebar button').textContent).toBe('RELOAD');
+  });
+
+  it('a broken history row does not keep live alerts off the list', async () => {
+    await openPage();
+    await receive(alerts(ALERT), {
+      type: 'history_sync', data: [{ ...ALERT, id: 'h1', category: 5 }], has_more: false,
+    });
+    await act(async () => document.querySelectorAll('.tab-btn')[1].click());
+    expect(shown['alert list']()).toBe(true);
+    expect(strips()).toBe('');
+  });
+
   it('a broken setup wizard does not take the map away', async () => {
     broken.add('alert setup');
     await openPage({});

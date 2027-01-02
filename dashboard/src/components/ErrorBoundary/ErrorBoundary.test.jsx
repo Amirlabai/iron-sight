@@ -35,14 +35,14 @@ describe('ErrorBoundary', () => {
 
   it('replaces only the broken part, keeps the sibling mounted and logs the error', async () => {
     const unmounted = vi.fn();
-    const onStopped = vi.fn();
+    const onStoppedChange = vi.fn();
     function Sibling() {
       React.useEffect(() => unmounted, []);
       return <p>alert list</p>;
     }
     const page = (map) => (
       <>
-        <ErrorBoundary name="map" fallback={<MapStoppedNotice />} onStopped={onStopped}>{map}</ErrorBoundary>
+        <ErrorBoundary name="map" fallback={<MapStoppedNotice />} onStoppedChange={onStoppedChange}>{map}</ErrorBoundary>
         <Sibling />
       </>
     );
@@ -51,8 +51,41 @@ describe('ErrorBoundary', () => {
     expect(host.textContent).toContain('Alerts are not drawn here');
     expect(host.textContent).toContain('alert list');
     expect(unmounted).not.toHaveBeenCalled();
-    expect(onStopped).toHaveBeenCalledExactlyOnceWith('map');
+    expect(onStoppedChange).toHaveBeenCalledExactlyOnceWith('map', true);
     expect(errors.mock.calls.some(([m, e]) => m === 'UI_PART_STOPPED: map' && e.message === 'bad data')).toBe(true);
+  });
+
+  it('tries again once per change of a reset key, without a loop, and reports when it is back', async () => {
+    const onStoppedChange = vi.fn();
+    const tries = vi.fn();
+    const Part = ({ bad }) => {
+      tries();
+      if (bad) throw new Error('bad data');
+      return 'good';
+    };
+    const page = (key, bad) => (
+      <ErrorBoundary name="list" fallback="stopped" resetKeys={[key]} onStoppedChange={onStoppedChange}>
+        <Part bad={bad} />
+      </ErrorBoundary>
+    );
+    await render(page(1, true));
+    const perTry = tries.mock.calls.length; // React itself renders a broken part twice
+    await render(page(1, true));
+    expect(tries).toHaveBeenCalledTimes(perTry);
+    await render(page(2, true));
+    expect(tries).toHaveBeenCalledTimes(2 * perTry);
+    expect(host.textContent).toBe('stopped');
+    expect(onStoppedChange.mock.calls).toEqual([['list', true]]);
+    await render(page(3, false));
+    expect(host.textContent).toBe('good');
+    expect(onStoppedChange.mock.calls).toEqual([['list', true], ['list', false]]);
+  });
+
+  it('a stopped part that is taken off the page no longer counts as stopped', async () => {
+    const onStoppedChange = vi.fn();
+    await render(<ErrorBoundary name="line" onStoppedChange={onStoppedChange}><Broken /></ErrorBoundary>);
+    await render(null);
+    expect(onStoppedChange.mock.calls).toEqual([['line', true], ['line', false]]);
   });
 });
 

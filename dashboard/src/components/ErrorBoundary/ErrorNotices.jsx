@@ -38,9 +38,20 @@ export function PartsStoppedBanner({ parts }) {
 /** In place of the map, so that an empty area is not read as "no alerts". */
 export function MapStoppedNotice() {
   return (
-    <div className="map-wrapper map-stopped">
-      <p className="map-stopped__title">MAP STOPPED</p>
+    <div className="map-wrapper part-stopped">
+      <p className="part-stopped__title">MAP STOPPED</p>
       <p>Alerts are not drawn here</p>
     </div>
+  );
+}
+
+/** In place of the alert list: the side panel, or the open sheet on a phone. */
+export function AlertListStoppedNotice() {
+  return (
+    <aside className="sidebar part-stopped list-stopped">
+      <p className="part-stopped__title">ALERT LIST STOPPED</p>
+      <p>Alerts may be missing. Reload the page.</p>
+      <ReloadButton />
+    </aside>
   );
 }

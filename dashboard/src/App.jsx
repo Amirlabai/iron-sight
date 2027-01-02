@@ -17,7 +17,9 @@ import Sidebar from './components/Sidebar/Sidebar';
 import NoLiveDataBanner from './components/LiveData/NoLiveDataBanner';
 import LiveAlertLine from './components/LiveData/LiveAlertLine';
 import ErrorBoundary from './components/ErrorBoundary/ErrorBoundary';
-import { AppStoppedScreen, MapStoppedNotice, PartsStoppedBanner } from './components/ErrorBoundary/ErrorNotices';
+import {
+  AlertListStoppedNotice, AppStoppedScreen, MapStoppedNotice, PartsStoppedBanner,
+} from './components/ErrorBoundary/ErrorNotices';
 import TacticalClock from './components/Header/TacticalClock';
 import { useMobileLayout } from './hooks/useMobileLayout';
 import { useCookieConsent } from './hooks/useCookieConsent';
@@ -83,6 +85,9 @@ function TacticalDashboard() {
     toggleThemeMode,
     liveFeed,
     handleTabChange,
+    activeTab,
+    renderableEvents,
+    sidebarEvents,
   } = useTactical();
 
   const {
@@ -119,8 +124,11 @@ function TacticalDashboard() {
 
   const settingsHidden = settingsAside && isSidebarExpanded;
 
+  const [settingsOpenCount, setSettingsOpenCount] = React.useState(0);
+
   const openSettings = () => {
     setSettingsAside(false);
+    setSettingsOpenCount((n) => n + 1);
     openPreferencesPanel();
   };
 
@@ -156,12 +164,22 @@ function TacticalDashboard() {
   }, []);
 
   const [stoppedParts, setStoppedParts] = React.useState([]);
-  const noteStopped = React.useCallback((name) => {
-    setStoppedParts((prev) => (prev.includes(name) ? prev : [...prev, name]));
-  }, []);
-  /** An error in one part must leave the other parts on the screen. */
-  const part = (name, element, fallback = null) => (
-    <ErrorBoundary name={name} fallback={fallback} onStopped={noteStopped}>{element}</ErrorBoundary>
+  const noteStopped = React.useCallback((name, stopped) => {
+    setStoppedParts((prev) => {
+      const others = prev.filter((part) => part !== name);
+      return stopped ? [...others, name] : others;
+    });
+    // A broken history row must not keep live alerts off the list: try again on the live tab.
+    if (stopped && name === 'alert list') handleTabChange('live');
+  }, [handleTabChange]);
+  /**
+   * An error in one part must leave the other parts on the screen. A stopped part is tried
+   * again when one of `resetKeys` changes.
+   */
+  const part = (name, element, { fallback = null, resetKeys } = {}) => (
+    <ErrorBoundary name={name} fallback={fallback} resetKeys={resetKeys} onStoppedChange={noteStopped}>
+      {element}
+    </ErrorBoundary>
   );
   const hasHeaderStrip = liveFeed.state === FEED_NO_DATA || stoppedParts.length > 0;
 
@@ -240,8 +258,14 @@ function TacticalDashboard() {
         </header>
 
         <main id="main-content" className="main-content" aria-hidden={!isReady}>
-          {part('map', <MapViewer />, <MapStoppedNotice />)}
-          {part('alert list', <Sidebar />)}
+          {part('map', <MapViewer />, {
+            fallback: <MapStoppedNotice />,
+            resetKeys: [renderableEvents],
+          })}
+          {part('alert list', <Sidebar />, {
+            fallback: isMobile && !isSidebarExpanded ? null : <AlertListStoppedNotice />,
+            resetKeys: [liveEvents, sidebarEvents, activeTab],
+          })}
         </main>
 
         <ErrorBoundary name="page footer"><SiteFooter compact /></ErrorBoundary>
@@ -284,7 +308,7 @@ function TacticalDashboard() {
                 requestGeolocation={requestGeolocation}
                 syncPushFromPrefs={syncPushFromPrefs}
               />
-            ))}
+            ), { resetKeys: [settingsOpenCount] })}
           </div>
         )}
 
@@ -319,7 +343,7 @@ function TacticalDashboard() {
       )}
       {part('accessibility buttons', <AccessibilityToolbar />)}
 
-      {hasLiveAlertLine && part('live alert line', <LiveAlertLine onOpen={openLiveAlerts} />)}
+      {hasLiveAlertLine && part('live alert line', <LiveAlertLine onOpen={openLiveAlerts} />, { resetKeys: [liveEvents] })}
 
       {/* On a phone it would take the room of the alert, so it waits. Nothing loads before Accept. */}
       <ErrorBoundary name="cookie notice">
