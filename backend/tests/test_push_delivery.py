@@ -164,6 +164,7 @@ class TestConcurrency:
                     running -= 1
 
         mgr = _manager([_sub(f"https://push{i % 2}.example/{i}") for i in range(20)])
+        mgr._proven_hosts = {"push0.example", "push1.example"}
         with patch(WEBPUSH, send):
             await mgr.notify_matching_subscriptions([_event()])
         assert mgr.db.set_last_notified.await_count == 20
@@ -314,7 +315,7 @@ class TestDeadHost:
     async def test_dead_host_leaves_slots_for_other_hosts(self):
         release, lock = threading.Event(), threading.Lock()
         dead_running, second_wave, too_many, sent = 0, [], [], []
-        over_limit = threading.Barrier(pm.PUSH_FAILING_HOST_LIMIT + 1)
+        over_limit = threading.Barrier(pm.PUSH_UNPROVEN_HOST_LIMIT + 1)
 
         def send(subscription_info, **_):
             nonlocal dead_running
@@ -340,6 +341,7 @@ class TestDeadHost:
 
         mgr = _manager([_sub(f"https://dead.example/{i}") for i in range(30)]
                        + [_sub(f"https://ok.example/{i}") for i in range(30)])
+        mgr._proven_hosts = {"dead.example"}  # it worked until now
         with patch(WEBPUSH, send):
             run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
             try:
@@ -351,6 +353,208 @@ class TestDeadHost:
         # After the first failure the host gets few slots.
         assert len(second_wave) == 30 - pm.PUSH_HOST_LIMIT
         assert not too_many
+
+
+class TestStuckSend:
+    @pytest.mark.parametrize("slots", [2, 10])  # 2: the stuck host can hold every slot
+    async def test_stuck_host_gives_back_slots_and_gets_no_third_send(self, caplog, slots):
+        never, lock, calls, sent = threading.Event(), threading.Lock(), [], []
+
+        def send(subscription_info, data, **_):
+            endpoint, alert = subscription_info["endpoint"], json.loads(data)["alertId"]
+            if "stuck" in endpoint:
+                with lock:
+                    calls.append(endpoint)
+                never.wait(10)
+            sent.append((endpoint, alert))
+
+        stuck = [f"https://stuck.example/{i}" for i in range(6)]
+        healthy = [f"https://ok.example/{i}" for i in range(3)]
+        mgr = _manager([_sub(e) for e in stuck + healthy])
+        with patch(WEBPUSH, send), patch.object(pm, "PUSH_SEND_LIMIT_SECONDS", 0.05), \
+                patch.object(pm, "PUSH_CONCURRENCY", slots):
+            run = asyncio.create_task(mgr.notify_matching_subscriptions([_event("a")]))
+            try:
+                await _until(lambda: {(e, "a") for e in healthy} <= set(sent))
+                await _until(lambda: mgr._stuck["stuck.example"] == 2)
+                await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
+                await _until(lambda: {(e, "b") for e in healthy} <= set(sent))
+                assert len(calls) == 2
+                assert not mgr._slots
+                assert caplog.text.count("PUSH_HOST_STUCK") == 1
+                assert "PUSH_SEND_FAIL: host=stuck.example TimeoutError" in caplog.text
+            finally:
+                never.set()
+            # The host ends its sends: its phones are served, without a new broadcast.
+            await asyncio.wait_for(run, 5)
+        assert {(e, a) for e in stuck for a in "ab"} <= set(sent)
+
+    async def test_waiting_for_a_stuck_host_stops_when_the_events_end(self, fake):
+        fake.hold(FCM)
+        mgr = _manager([_sub(FCM)])
+        mgr._stuck["fcm.googleapis.com"] = pm.PUSH_STUCK_LIMIT
+        run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
+        await _until(lambda: mgr._queue)
+        await mgr.notify_matching_subscriptions([])
+        await asyncio.wait_for(run, 1)
+        assert not fake.calls
+
+
+class TestBadData:
+    async def test_malformed_row_does_not_stop_the_others(self, fake, caplog):
+        mgr = _manager([])
+        rows = [_sub(FCM), _sub({"a": 1}), None, _sub(APPLE)]
+        mgr.db.list_push_subscriptions.side_effect = None
+        mgr.db.list_push_subscriptions.return_value = rows
+        await mgr.notify_matching_subscriptions([_event()])
+        assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
+        assert "PUSH_SUB_SKIPPED: 2 malformed" in caplog.text
+
+    @pytest.mark.parametrize("endpoint", [
+        {"a": 1}, ["https://push.example/x"], 5, "", "push.example/x", "http://push.example/x",
+        "https://", "https://[bad/x",
+    ])
+    async def test_malformed_endpoint_is_refused_before_the_database(self, endpoint):
+        db = MagicMock()
+        for name in ("get_push_subscription", "upsert_push_subscription", "verify_push_client"):
+            setattr(db, name, AsyncMock())
+        mgr = PushManager(db)
+        mgr._vapid_ready = True
+        ok, err, _ = await mgr.upsert_subscription(
+            {"subscription": {"endpoint": endpoint, "keys": {"p256dh": "a", "auth": "b"}}})
+        assert (ok, err) == (False, "Invalid subscription")
+        db.get_push_subscription.assert_not_awaited()
+        db.upsert_push_subscription.assert_not_awaited()
+
+    @pytest.mark.parametrize("endpoint, token", [({"a": 1}, "token"), (FCM, {"a": 1})])
+    async def test_update_and_delete_refuse_values_that_are_not_text(self, endpoint, token):
+        mgr = _manager([_sub(FCM)])
+        mgr.db.verify_push_client = AsyncMock(return_value=True)
+        assert await mgr.update_location(endpoint, 1, 2, token) == "unauthorized"
+        assert await mgr.delete_subscription(endpoint, token) is False
+        mgr.db.verify_push_client.assert_not_awaited()
+
+    async def test_broken_last_notified_costs_nobody_an_alert(self, fake):
+        subs = [_sub(FCM), _sub("https://ok.example/1", last_notified="x"), _sub(APPLE)]
+        mgr = _manager(subs)
+        await mgr.notify_matching_subscriptions([_event("a")])
+        await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
+        assert sorted(fake.sent) == sorted((s["endpoint"], a) for s in subs for a in "ab")
+
+
+class TestWorkerFailure:
+    async def test_error_for_one_phone_skips_only_that_phone(self, fake, caplog):
+        mgr = _manager([_sub(FCM), _sub("https://bad.example/1"), _sub(APPLE)])
+        choose = mgr._choose_message
+
+        def failing(phone):
+            if "bad" in phone.sub["endpoint"]:
+                raise TypeError("x")
+            return choose(phone)
+
+        mgr._choose_message = failing
+        await mgr.notify_matching_subscriptions([_event("a")])
+        await mgr.notify_matching_subscriptions([_event("a"), _event("b")])
+        assert sorted(fake.sent) == sorted((e, a) for e in (FCM, APPLE) for a in "ab")
+        assert "PUSH_SUB_FAIL: host=bad.example TypeError" in caplog.text
+
+    @pytest.mark.parametrize("broadcast_while_ending", [True, False])
+    async def test_crashed_worker_leaves_no_phone_blocked(
+        self, fake, caplog, broadcast_while_ending
+    ):
+        endpoints = [f"https://h{i}.example/x" for i in range(4)]
+        mgr = _manager([_sub(e) for e in endpoints])
+        next_phone, later = mgr._next_phone, []
+        new_state = [_event("a"), _event("b")]
+
+        def crash_after_two():
+            if len(mgr._slots) == 2:  # two sends created, none started yet
+                mgr._next_phone = next_phone
+                if broadcast_while_ending:
+                    later.append(asyncio.create_task(mgr.notify_matching_subscriptions(new_state)))
+                raise RuntimeError("x")
+            return next_phone()
+
+        mgr._next_phone = crash_after_two
+        await mgr.notify_matching_subscriptions([_event("a")])
+        if broadcast_while_ending:
+            await later[0]
+        else:
+            await mgr.notify_matching_subscriptions(new_state)
+        assert not mgr._slots
+        assert sorted(fake.sent) == sorted((e, a) for e in endpoints for a in "ab")
+        assert "PUSH_WORKER_FAIL: RuntimeError" in caplog.text
+
+
+class TestFirstRead:
+    """No list yet: the read must go on until it works, or the events end."""
+
+    @pytest.fixture(autouse=True)
+    def short_times(self):
+        with patch.object(pm, "PUSH_FIRST_READ_RETRY_SECONDS", 0.01):
+            yield
+
+    @staticmethod
+    def _fail_reads(mgr, times):
+        good, left = mgr.db.list_push_subscriptions.side_effect, [None] * times
+
+        async def read():
+            if left:
+                left.pop()
+                raise RuntimeError("db down")
+            return await good()
+
+        mgr.db.list_push_subscriptions.side_effect = read
+
+    async def test_failed_first_read_is_tried_again_without_a_new_broadcast(self, fake):
+        mgr = _manager([_sub(FCM), _sub(APPLE)])
+        self._fail_reads(mgr, 3)
+        await asyncio.wait_for(mgr.notify_matching_subscriptions([_event()]), 3)
+        assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
+
+    async def test_slow_first_read_gets_more_time(self, fake):
+        mgr = _manager([_sub(FCM)])
+        good = mgr.db.list_push_subscriptions.side_effect
+
+        async def slow():
+            await asyncio.sleep(0.05)
+            return await good()
+
+        mgr.db.list_push_subscriptions.side_effect = slow
+        with patch.object(pm, "PUSH_DB_TIMEOUT_SECONDS", 0.01):
+            await mgr.notify_matching_subscriptions([_event()])
+        assert fake.sent == [(FCM, "live-1")]
+        assert mgr.db.list_push_subscriptions.await_count == 1
+
+    async def test_phone_known_before_the_first_read_is_not_taken_for_the_list(self, fake):
+        mgr = _manager([_sub(FCM), _sub(APPLE)])
+        mgr.db.get_push_subscription = AsyncMock(return_value=None)
+        mgr.db.upsert_push_subscription = AsyncMock()
+        ok, _, _ = await mgr.upsert_subscription(
+            {"subscription": {"endpoint": FCM, "keys": {"p256dh": "a", "auth": "b"}}})
+        assert ok
+        self._fail_reads(mgr, 1)
+        await asyncio.wait_for(mgr.notify_matching_subscriptions([_event()]), 3)
+        assert sorted(fake.sent) == [(FCM, "live-1"), (APPLE, "live-1")]
+
+    async def test_phone_deleted_during_a_read_stays_deleted(self, fake):
+        mgr = _manager([_sub(FCM), _sub(APPLE)])
+        mgr.db.verify_push_client = AsyncMock(return_value=True)
+        good, reading, go_on = mgr.db.list_push_subscriptions.side_effect, asyncio.Event(), asyncio.Event()
+
+        async def read():
+            rows = await good()
+            reading.set()
+            await go_on.wait()
+            return rows
+
+        mgr.db.list_push_subscriptions.side_effect = read
+        run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
+        await reading.wait()
+        assert await mgr.delete_subscription(FCM, "token")
+        go_on.set()
+        await run
+        assert fake.sent == [(APPLE, "live-1")]
 
 
 class TestSubscriberListFallback:
@@ -374,11 +578,15 @@ class TestSubscriberListFallback:
         assert len(fake.sent) == 5  # "a" three times, "b" twice: nothing repeated
         assert "PUSH_SUBS_FALLBACK" in caplog.text
 
-    async def test_no_list_at_all_is_logged(self, fake, caplog):
+    async def test_no_list_at_all_is_logged_and_ends_with_the_events(self, fake, caplog):
         mgr = _manager([_sub(FCM)])
         mgr.db.list_push_subscriptions.side_effect = RuntimeError("db down")
-        await mgr.notify_matching_subscriptions([_event()])
-        assert "PUSH_SUBS_READ_FAIL" in caplog.text
+        with patch.object(pm, "PUSH_FIRST_READ_RETRY_SECONDS", 0.01):
+            run = asyncio.create_task(mgr.notify_matching_subscriptions([_event()]))
+            await _until(lambda: caplog.text.count("PUSH_SUBS_READ_FAIL") >= 2)
+            await mgr.notify_matching_subscriptions([])
+            await asyncio.wait_for(run, 1)
+        assert not fake.sent
 
     async def test_changed_location_is_used_by_the_fallback(self, fake):
         mgr = _manager([_sub(FCM, scope="radius", location=[33.0, 35.5])])
@@ -459,7 +667,7 @@ class TestBroadcast:
         await main_module._drain_push_tasks(manager)
         assert manager.notify_matching_subscriptions.await_args.args[0] == []
 
-    async def test_shutdown_cancels_a_send_that_does_not_end_and_closes_the_pool(
+    async def test_shutdown_does_not_wait_for_a_send_that_does_not_end(
         self, broadcast, fake
     ):
         gate = fake.hold(FCM)
@@ -469,5 +677,7 @@ class TestBroadcast:
         await asyncio.wait_for(main_module._drain_push_tasks(mgr, timeout=0.05), 1)
         assert not gate.is_set()  # shutdown did not wait for the thread
         assert not main_module._push_tasks and not mgr._tasks
-        with pytest.raises(RuntimeError):
-            mgr._executor.submit(print)
+        threads = [t for t in threading.enumerate() if t.name == "push"]
+        assert threads and all(t.daemon for t in threads)  # they do not hold up the exit
+        await mgr.notify_matching_subscriptions([_event("later")])
+        assert len(fake.calls) == 1

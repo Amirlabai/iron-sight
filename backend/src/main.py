@@ -181,7 +181,7 @@ async def main():
 
 
 _push_tasks = set()  # running push fan-outs; asyncio itself keeps only a weak reference
-PUSH_DRAIN_SECONDS = 12  # a little more than one push send may take
+PUSH_DRAIN_SECONDS = 12  # as long as one push send may take
 
 
 async def _push_fanout(push_manager, events, active_events):
@@ -192,7 +192,7 @@ async def _push_fanout(push_manager, events, active_events):
 
 
 async def _drain_push_tasks(push_manager, timeout=PUSH_DRAIN_SECONDS):
-    """Shutdown: let running sends finish, cancel what is left, then close the push threads."""
+    """Shutdown: let running sends finish, cancel what is left, then close push."""
     if _push_tasks:
         _, pending = await asyncio.wait(set(_push_tasks), timeout=timeout)
         if pending:

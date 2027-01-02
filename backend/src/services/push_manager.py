@@ -3,9 +3,10 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
+import traceback
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import NamedTuple
 from urllib.parse import urlparse
@@ -31,14 +32,18 @@ logger = logging.getLogger("IronSightPush")
 
 MAX_LAST_NOTIFIED_ENTRIES = 300  # a merged event stores one entry per alert
 PUSH_TTL_SECONDS = 120  # the push host keeps the message this long for an unreachable phone
-PUSH_TIMEOUT_SECONDS = 10
+PUSH_TIMEOUT_SECONDS = 10  # limit for the connection and for each wait for data
+PUSH_SEND_LIMIT_SECONDS = 12  # limit for the whole send
 PUSH_HEADERS = {"Urgency": "high"}  # wake a phone that is in battery saving
 PUSH_CONCURRENCY = 10
-# One push host never holds all slots. A host that timed out or refused the connection
-# gets few, until a send to it works again.
+# One push host never holds all slots. A host gets few until it answers a send, and again
+# after a timeout or a refused connection.
 PUSH_HOST_LIMIT = 8
-PUSH_FAILING_HOST_LIMIT = 2
+PUSH_UNPROVEN_HOST_LIMIT = 2
+PUSH_STUCK_LIMIT = 2  # this many given-up sends still running: no new send to the host
 PUSH_DB_TIMEOUT_SECONDS = 5
+PUSH_FIRST_READ_TIMEOUT_SECONDS = 30  # no list to fall back to yet
+PUSH_FIRST_READ_RETRY_SECONDS = 3
 _YIELD_EVERY = 50  # phones checked before other work (polling) gets a turn
 
 
@@ -53,6 +58,13 @@ def _send_webpush_sync(subscription_info, payload):
         timeout=PUSH_TIMEOUT_SECONDS,
         headers=dict(PUSH_HEADERS),
     )
+
+
+def _is_push_endpoint(endpoint):
+    try:
+        return endpoint.startswith("https://") and bool(urlparse(endpoint).hostname)
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def _push_host(sub):
@@ -139,7 +151,9 @@ class _Phone:
 
     @property
     def last(self):
-        return {**(self.sub.get("last_notified") or {}), **self.notified}
+        stored = self.sub.get("last_notified")
+        # A damaged record must not cost the phone its alerts: treat it as empty.
+        return {**(stored if isinstance(stored, dict) else {}), **self.notified}
 
 
 class PushManager:
@@ -152,17 +166,20 @@ class PushManager:
     def __init__(self, db_manager):
         self.db = db_manager
         self._vapid_ready = bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY)
-        # Own threads: the default pool has only a few on a small server.
-        self._executor = ThreadPoolExecutor(PUSH_CONCURRENCY, thread_name_prefix="push")
         self._messages = []  # newest state
         self._broadcast_no = 0
         self._latest_ids = set()
-        self._phones = {}  # endpoint -> _Phone, from the last good database read
+        self._phones = {}  # endpoint -> _Phone
+        self._loaded = False  # a database read has filled _phones
+        self._forgotten = set()  # endpoints deleted while a read was running
         # host -> {endpoint: _Phone}. First every phone with possible news, then the phones
         # that only need an update of an event they already know.
         self._queue, self._updates = {}, {}
         self._slots = Counter()  # host -> sends running
-        self._failing_hosts = set()
+        self._proven_hosts = set()  # hosts that answered their last send
+        self._stuck = Counter()  # host -> given-up sends whose thread still runs
+        self._stuck_logged = set()
+        self._closed = False
         self._turn = 0
         self._tasks = set()
         self._wake = asyncio.Event()
@@ -181,7 +198,7 @@ class PushManager:
         sub = body.get("subscription") or {}
         endpoint = sub.get("endpoint")
         keys = sub.get("keys") or {}
-        if not endpoint or not keys.get("p256dh") or not keys.get("auth"):
+        if not _is_push_endpoint(endpoint) or not keys.get("p256dh") or not keys.get("auth"):
             return False, "Invalid subscription", None
 
         scope = body.get("scope", "all")
@@ -216,6 +233,8 @@ class PushManager:
     async def update_location(self, endpoint, lat, lng, client_token):
         if self.db is None or self.db.db is None:
             return "unavailable"
+        if not isinstance(endpoint, str) or not isinstance(client_token, str):
+            return "unauthorized"
         if not await self.db.verify_push_client(endpoint, client_token):
             return "unauthorized"
         matched = await self.db.update_push_location(endpoint, float(lat), float(lng))
@@ -228,29 +247,70 @@ class PushManager:
     async def delete_subscription(self, endpoint, client_token):
         if self.db is None or self.db.db is None:
             return False
+        if not isinstance(endpoint, str) or not isinstance(client_token, str):
+            return False
         if not await self.db.verify_push_client(endpoint, client_token):
             return False
+        deleted = await self.db.delete_push_subscription(endpoint)
         self._forget(endpoint)
-        return await self.db.delete_push_subscription(endpoint)
+        return deleted
 
     def _remember(self, endpoint, fields):
         """Keep the in-memory list current, in case the next database read fails."""
         phone = self._phones.setdefault(endpoint, _Phone(sub={}))
         phone.sub = {**phone.sub, **fields}
+        self._forgotten.discard(endpoint)
 
     def _forget(self, endpoint):
+        if self._reading:
+            self._forgotten.add(endpoint)  # the read may still return the deleted row
         phone = self._phones.pop(endpoint, None)
         if phone:
             self._unqueue(phone)
 
     def close(self):
-        """Take no more sends. A send that already runs ends by its own timeout."""
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        """Start no more sends. Send threads are daemons, so they do not hold up the exit."""
+        self._closed = True
 
-    async def _send_one(self, subscription_info, payload):
-        await asyncio.get_running_loop().run_in_executor(
-            self._executor, _send_webpush_sync, subscription_info, payload
-        )
+    async def _send_one(self, subscription_info, payload, host):
+        """
+        Run one blocking send on its own thread. After PUSH_SEND_LIMIT_SECONDS it is given
+        up: the thread cannot be stopped, but it no longer takes a slot.
+        """
+        if self._closed:
+            raise RuntimeError("push is closed")
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+
+        def finish(error):
+            if done.cancelled():
+                self._stuck[host] -= 1
+                self._wake.set()
+            else:
+                done.set_result(error)
+
+        def work():
+            error = None
+            try:
+                _send_webpush_sync(subscription_info, payload)
+            except Exception as ex:
+                error = ex
+            try:
+                loop.call_soon_threadsafe(finish, error)
+            except RuntimeError:
+                pass  # shutdown: the loop is closed
+
+        threading.Thread(target=work, name="push", daemon=True).start()
+        try:
+            await asyncio.wait({done}, timeout=PUSH_SEND_LIMIT_SECONDS)
+        finally:
+            if not done.done():
+                done.cancel()
+                self._stuck[host] += 1
+        if done.cancelled():
+            raise TimeoutError("send limit reached")
+        if done.result() is not None:
+            raise done.result()
 
     @staticmethod
     def _build_messages(events, active_events):
@@ -287,6 +347,7 @@ class PushManager:
         self._messages = self._build_messages(events, active_events)
         self._latest_ids = collect_broadcast_track_ids(events)
         self._broadcast_no += 1
+        self._wake.set()
         if not self._messages:
             self._queue.clear()
             self._updates.clear()
@@ -295,9 +356,13 @@ class PushManager:
         self._stats["broadcasts"] += 1
         if not self._reading:  # a read in progress is recent enough
             self._need_read = True
-        self._wake.set()
-        if not self._running:
-            await self._run()
+        # Again only if the worker failed and a broadcast came while it was ending.
+        while self._need_read and not self._running:
+            try:
+                await self._run()
+            except Exception as ex:
+                where = traceback.extract_tb(ex.__traceback__)[-1]
+                logger.error(f"PUSH_WORKER_FAIL: {type(ex).__name__} in {where.name}:{where.lineno}")
 
     async def _run(self):
         """Work until no phone needs anything. Only one runs at a time."""
@@ -314,26 +379,37 @@ class PushManager:
                     await asyncio.sleep(0)
                 phone, is_update_turn = self._next_phone()
                 if phone is None:
-                    if not self._tasks and not self._need_read:
+                    # Phones of a stuck host stay queued until it recovers or the events end.
+                    waiting = self._tasks or self._need_read or self._queue or self._updates
+                    if not waiting:
                         break
                     self._wake.clear()
                     await self._wake.wait()
                     continue
                 checked += 1
-                message, is_update = self._choose_message(phone)
-                if message is None:
-                    continue
-                if is_update and not is_update_turn:
-                    self._enqueue(self._updates, phone)  # new events for other phones first
-                    continue
-                self._start_send(phone, message)
+                try:
+                    message, is_update = self._choose_message(phone)
+                    if message is None:
+                        continue
+                    if is_update and not is_update_turn:
+                        self._enqueue(self._updates, phone)  # new events for other phones first
+                        continue
+                    self._start_send(phone, message)
+                except Exception as ex:
+                    self._stats["failed"] += 1
+                    logger.warning(f"PUSH_SUB_FAIL: host={_push_host(phone.sub)} {_describe_error(ex)}")
         finally:
             for task in self._tasks:
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
             self._queue.clear()
             self._updates.clear()
-            self._running = self._reading = self._need_read = False
+            # A task cancelled before its first step did not run its own cleanup.
+            self._slots.clear()
+            for phone in self._phones.values():
+                phone.busy = False
+            self._stuck_logged.clear()
+            self._running = self._reading = False
             stats, self._stats = self._stats, Counter()
             logger.info(
                 f"PUSH_FANOUT: broadcasts={stats['broadcasts']} subscribers={stats['subscribers']} "
@@ -353,30 +429,29 @@ class PushManager:
         self._wake.set()
 
     async def _read_subscribers(self):
+        """Read the list, then queue every phone. Until a first read works, keep trying."""
         try:
-            rows = await asyncio.wait_for(
-                self.db.list_push_subscriptions(), PUSH_DB_TIMEOUT_SECONDS
-            )
-            phones = {}
-            for sub in rows:
-                endpoint = sub.get("endpoint")
-                if not endpoint:
-                    self._stats["failed"] += 1
-                    logger.warning("PUSH_SUB_FAIL: subscription without endpoint")
-                    continue
-                phone = phones[endpoint] = self._phones.get(endpoint) or _Phone(sub=sub)
-                phone.sub = sub
-            self._phones = phones
-        except Exception as ex:
-            if self._phones:
-                logger.warning(
-                    f"PUSH_SUBS_FALLBACK: database read failed ({type(ex).__name__}), "
-                    f"using the last list of {len(self._phones)} subscribers"
-                )
-            else:
-                logger.error(
-                    f"PUSH_SUBS_READ_FAIL: {type(ex).__name__}, and no earlier list: nobody notified"
-                )
+            while True:
+                self._forgotten.clear()
+                limit = PUSH_DB_TIMEOUT_SECONDS if self._loaded else PUSH_FIRST_READ_TIMEOUT_SECONDS
+                try:
+                    rows = await asyncio.wait_for(self.db.list_push_subscriptions(), limit)
+                    self._load(rows)
+                    break
+                except Exception as ex:
+                    if self._loaded:
+                        logger.warning(
+                            f"PUSH_SUBS_FALLBACK: database read failed ({type(ex).__name__}), "
+                            f"using the last list of {len(self._phones)} subscribers"
+                        )
+                        break
+                    logger.error(
+                        f"PUSH_SUBS_READ_FAIL: {type(ex).__name__}, and no earlier list: "
+                        f"nobody notified yet, next try in {PUSH_FIRST_READ_RETRY_SECONDS}s"
+                    )
+                await asyncio.sleep(PUSH_FIRST_READ_RETRY_SECONDS)
+                if not self._messages:
+                    return
         finally:
             self._reading = False
         self._stats["subscribers"] = len(self._phones)
@@ -384,6 +459,26 @@ class PushManager:
         self._updates.clear()
         for phone in sorted(self._phones.values(), key=lambda p: p.served):
             self._enqueue(self._queue, phone)
+
+    def _load(self, rows):
+        """Replace the list of phones. A malformed row is skipped, the others are used."""
+        phones, skipped = {}, 0
+        for sub in rows:
+            try:
+                endpoint = sub["endpoint"]
+                if not isinstance(endpoint, str) or not endpoint:
+                    raise ValueError("bad endpoint")
+                if endpoint in self._forgotten:
+                    continue
+                phone = phones[endpoint] = self._phones.get(endpoint) or _Phone(sub=sub)
+                phone.sub = sub
+            except Exception:
+                skipped += 1
+        if skipped:
+            self._stats["failed"] += skipped
+            logger.warning(f"PUSH_SUB_SKIPPED: {skipped} malformed subscription rows")
+        self._phones = phones
+        self._loaded = True
 
     def _unqueue(self, phone):
         host, endpoint = _push_host(phone.sub), phone.sub.get("endpoint")
@@ -404,9 +499,18 @@ class PushManager:
         if self._slots.total() < PUSH_CONCURRENCY:
             for queue in (self._queue, self._updates):
                 for host in queue:
-                    failing = host in self._failing_hosts
-                    limit = PUSH_FAILING_HOST_LIMIT if failing else PUSH_HOST_LIMIT
-                    if self._slots[host] >= limit:
+                    stuck = self._stuck[host]
+                    if stuck >= PUSH_STUCK_LIMIT:
+                        if host not in self._stuck_logged:
+                            self._stuck_logged.add(host)
+                            logger.warning(
+                                f"PUSH_HOST_STUCK: host={host} has {stuck} sends that do not end, "
+                                f"no new sends to it until they do"
+                            )
+                        continue
+                    proven = host in self._proven_hosts
+                    limit = PUSH_HOST_LIMIT if proven else PUSH_UNPROVEN_HOST_LIMIT
+                    if self._slots[host] + stuck >= limit:
                         continue
                     waiting = queue.pop(host)
                     phone = waiting.pop(next(iter(waiting)))
@@ -460,14 +564,14 @@ class PushManager:
         try:
             try:
                 await self._send_one(
-                    {"endpoint": phone.sub["endpoint"], "keys": phone.sub["keys"]}, message.payload
+                    {"endpoint": phone.sub["endpoint"], "keys": phone.sub["keys"]}, message.payload, host
                 )
             finally:
                 self._slots[host] -= 1
                 if not self._slots[host]:
                     del self._slots[host]
                 self._wake.set()
-            self._failing_hosts.discard(host)
+            self._proven_hosts.add(host)
             self._stats["sent"] += 1
             last = phone.last
             for m in message.members.values():
@@ -476,13 +580,15 @@ class PushManager:
             await self._save_last_notified(phone.sub, phone.notified)
         except Exception as ex:
             response = getattr(ex, "response", None)
+            if response is not None:
+                self._proven_hosts.add(host)
+            elif isinstance(ex, OSError):  # a timeout, or any network error of requests
+                self._proven_hosts.discard(host)
             if isinstance(ex, WebPushException) and response is not None \
                     and response.status_code in (404, 410):
                 self._stats["removed"] += 1
                 await self._remove_expired(phone.sub)
                 return
-            if isinstance(ex, OSError):  # includes every network error of requests
-                self._failing_hosts.add(host)
             self._stats["failed"] += 1
             logger.warning(f"PUSH_SEND_FAIL: host={host} {_describe_error(ex)}")
         finally:
@@ -491,7 +597,6 @@ class PushManager:
                 self._enqueue(self._queue, phone)
 
     async def _remove_expired(self, sub):
-        self._forget(sub["endpoint"])
         try:
             await asyncio.wait_for(
                 self.db.delete_push_subscription(sub["endpoint"]), PUSH_DB_TIMEOUT_SECONDS
@@ -499,6 +604,8 @@ class PushManager:
             logger.info(f"PUSH_SUB_EXPIRED: removed host={_push_host(sub)}")
         except Exception as ex:
             logger.warning(f"PUSH_SUB_REMOVE_FAIL: host={_push_host(sub)} {_describe_error(ex)}")
+        finally:
+            self._forget(sub["endpoint"])
 
     async def _save_last_notified(self, sub, last):
         """The push is already out: a failed write is logged, and memory keeps the record."""
