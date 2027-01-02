@@ -74,37 +74,52 @@ async def main():
 
     store = EventStore()
     poll_counter = 0
+    last_good_fetch = None
+    broadcast_due = False  # the alerts changed, but the dashboards do not have them yet
+    unfinished = []  # restored posts whose ingest failed: the source serves them only once
 
     async def broadcast_active():
+        nonlocal broadcast_due
+        broadcast_due = True
         ws.active_events = store.active_events
+        if not ws.source_read and all(ev["end_time"] is not None for ev in store.values()):
+            return  # no empty list before the first OPERATIONAL; stays due until then
         await _broadcast_multi_alert(ws, store, engine, push_manager, telegram_notifier)
+        broadcast_due = False
 
-    async def handle_batch(alerts, ok, upstream_label):
-        """Ingest one upstream batch (relay or Telegram) and broadcast health."""
-        nonlocal poll_counter
-        poll_counter += 1
-        if ok:
+    async def ingest(alerts):
+        """Ingest one upstream batch (relay or Telegram). False if an alert in it failed."""
+        nonlocal broadcast_due, unfinished
+        now = time.time()
+        batch = unfinished + alerts
+        failed = []
+        retry = batch
+        try:
             changed = await ingest_relay_batch(
-                store, alerts, dm, processor, db, telegram_notifier, time.time()
+                store, batch, dm, processor, db, telegram_notifier, now, failed=failed
             )
-            stats = store.memory_stats()
-            if changed or poll_counter % POLL_HEARTBEAT_EVERY == 0:
-                log_relay_poll(
-                    alert_count=len(alerts),
-                    changed=changed,
-                    store_members=stats["members"],
-                    store_masters=stats["masters"],
-                    unique_cities=stats["unique_cities"],
-                )
-            if changed:
-                await broadcast_active()
-        await ws.broadcast({
-            "type": "health_status",
-            "status": "OPERATIONAL" if ok else "DEGRADED",
-            "upstream_source": upstream_label,
-            "timestamp": datetime.now(TIMEZONE).isoformat(),
-            "version": VERSION,
-        })
+            # A failed all-clear is not repeated: it could end an alert that is newer than it.
+            retry = [a for a in failed if a.get("cities")]
+        except Exception:
+            broadcast_due = True
+            raise
+        finally:
+            unfinished = [
+                a for a in retry
+                if a.get("restored") and now - a.get("postedAt", 0) <= INACTIVITY_TIMEOUT
+            ]
+        stats = store.memory_stats()
+        if changed or poll_counter % POLL_HEARTBEAT_EVERY == 0:
+            log_relay_poll(
+                alert_count=len(batch),
+                changed=changed,
+                store_members=stats["members"],
+                store_masters=stats["masters"],
+                unique_cities=stats["unique_cities"],
+            )
+        if changed or broadcast_due:
+            await broadcast_active()
+        return not failed
 
     tg_source = None
     if ALERT_SOURCE == "telegram":
@@ -114,70 +129,105 @@ async def main():
         )
         logger.info(f"ALERT_SOURCE: telegram channel={TELEGRAM_ALERT_CHANNEL} poll={TELEGRAM_POLL_SECONDS}s")
 
+    source_name = "telegram" if tg_source is not None else "relay" if RELAY_URL else "none"
+    upstream_label = "LIVE" if tg_source is not None else relay_upstream_label(RELAY_URL, [])
+
+    async def run_lifecycle():
+        if unfinished and not ws.source_read:
+            return  # a purge could tell the dashboards that no alerts are left
+        purged = await maintain_lifecycle(
+            store, engine, db, ws, telegram_notifier, time.time(), broadcast_active
+        )
+        if purged:
+            stats = store.memory_stats()
+            logger.info(
+                f"LIFECYCLE_PURGE: active={stats['members']} "
+                f"masters={stats['masters']}{rss_suffix()}"
+            )
+
+    async def poll_source(session):
+        """Read the source once and ingest it. True only if all of that worked."""
+        nonlocal poll_counter, last_good_fetch, upstream_label
+        poll_counter += 1
+        if tg_source is not None:
+            alerts = await tg_source.poll(session)
+            healthy, last_good_fetch = tg_source.healthy, tg_source.last_ok
+            # Also when unhealthy: what it returns was really read, and some of it only once.
+            return await ingest(alerts) and healthy
+
+        if not RELAY_URL:
+            if poll_counter % POLL_HEARTBEAT_EVERY == 0:
+                stats = store.memory_stats()
+                logger.info(
+                    f"POLL_HEARTBEAT: relay=disabled active={stats['members']} "
+                    f"ws_clients={len(ws.clients)}{rss_suffix()}"
+                )
+            return False
+
+        upstream_label = relay_upstream_label(RELAY_URL, [])
+        alerts = await _fetch_relay(session)
+        if alerts is None:
+            return False
+        last_good_fetch = time.time()
+        upstream_label = relay_upstream_label(RELAY_URL, alerts)
+        return await ingest(alerts)
+
+    async def report_health(ok):
+        status = "OPERATIONAL" if ok else "DEGRADED"
+        ws.set_source_health(status, source_name, last_good_fetch)
+        await ws.broadcast({
+            "type": "health_status",
+            "status": status,
+            "upstream_source": upstream_label,
+            "timestamp": datetime.now(TIMEZONE).isoformat(),
+            "version": VERSION,
+        })
+
     try:
         async with aiohttp.ClientSession(headers={"User-Agent": "IronSight/0.0.0"}) as session:
             while True:
                 try:
-                    now = time.time()
-                    purged = await maintain_lifecycle(
-                        store, engine, db, ws, telegram_notifier, now, broadcast_active
-                    )
-                    if purged:
-                        stats = store.memory_stats()
-                        logger.info(
-                            f"LIFECYCLE_PURGE: active={stats['members']} "
-                            f"masters={stats['masters']}{rss_suffix()}"
-                        )
+                    await run_lifecycle()
+                except Exception as e:  # must not stop the reading of new alerts
+                    logger.error(f"LIFECYCLE_ERROR: {e}{rss_suffix()}", exc_info=True)
 
-                    if tg_source is not None:
-                        alerts = await tg_source.poll(session)
-                        await handle_batch(alerts, tg_source.healthy, "LIVE")
-                        await asyncio.sleep(POLL_INTERVAL)
-                        continue
-
-                    if not RELAY_URL:
-                        poll_counter += 1
-                        if poll_counter % POLL_HEARTBEAT_EVERY == 0:
-                            stats = store.memory_stats()
-                            logger.info(
-                                f"POLL_HEARTBEAT: relay=disabled active={stats['members']} "
-                                f"ws_clients={len(ws.clients)}{rss_suffix()}"
-                            )
-                        await asyncio.sleep(POLL_INTERVAL)
-                        continue
-
-                    try:
-                        async with session.get(
-                            RELAY_URL,
-                            headers={"x-relay-auth": RELAY_AUTH_KEY},
-                            timeout=aiohttp.ClientTimeout(total=5),
-                        ) as resp:
-                            alerts = []
-                            if resp.status == 200:
-                                data = json.loads(await resp.text())
-                                alerts = data if isinstance(data, list) else [data] if data else []
-                            else:
-                                logger.warning(
-                                    f"RELAY_DEGRADED: status={resp.status}{rss_suffix()}"
-                                )
-                            await handle_batch(
-                                alerts, resp.status == 200, relay_upstream_label(RELAY_URL, alerts)
-                            )
-                    except asyncio.TimeoutError:
-                        poll_counter += 1
-                        logger.warning(f"RELAY_TIMEOUT: upstream did not respond within 5s{rss_suffix()}")
-                    except aiohttp.ClientError as net_err:
-                        poll_counter += 1
-                        logger.error(f"RELAY_CONNECTION_FAILURE: {net_err}{rss_suffix()}")
-
+                ok = False
+                try:
+                    ok = await poll_source(session)
                 except Exception as e:
                     logger.error(f"RUNTIME_ERROR: {e}{rss_suffix()}", exc_info=True)
+
+                # Once per poll, whatever happened, and only after ingest and broadcast.
+                try:
+                    await report_health(ok)
+                except Exception as e:
+                    logger.error(f"HEALTH_BROADCAST_ERROR: {e}{rss_suffix()}", exc_info=True)
 
                 await asyncio.sleep(POLL_INTERVAL)
     finally:
         await _drain_push_tasks(push_manager)
         await telegram_notifier.close()
         await ws.stop()
+
+
+async def _fetch_relay(session):
+    """The relay's current alerts, or None if they could not be read."""
+    try:
+        async with session.get(
+            RELAY_URL,
+            headers={"x-relay-auth": RELAY_AUTH_KEY},
+            timeout=aiohttp.ClientTimeout(total=5),
+        ) as resp:
+            if resp.status != 200:
+                logger.warning(f"RELAY_DEGRADED: status={resp.status}{rss_suffix()}")
+                return None
+            data = json.loads(await resp.text())
+            return data if isinstance(data, list) else [data] if data else []
+    except asyncio.TimeoutError:
+        logger.warning(f"RELAY_TIMEOUT: upstream did not respond within 5s{rss_suffix()}")
+    except aiohttp.ClientError as net_err:
+        logger.error(f"RELAY_CONNECTION_FAILURE: {net_err}{rss_suffix()}")
+    return None
 
 
 _push_tasks = set()  # running push fan-outs; asyncio itself keeps only a weak reference

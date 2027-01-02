@@ -14,6 +14,9 @@ from src.utils.observability import (
 
 logger = logging.getLogger("IronSightBackend")
 
+# GET / stops saying OPERATIONAL if the polling loop has not reported for this long.
+HEALTH_REPORT_MAX_AGE = 30
+
 class WebSocketManager:
     def __init__(self, db_manager, engine, version, push_manager=None):
         self.port = WS_PORT
@@ -27,6 +30,11 @@ class WebSocketManager:
         # After a restart active_events is empty because nothing was read yet, not because
         # there are no alerts. Until the first good read, no empty list is sent.
         self.source_read = False
+        # What GET / reports about the alert source, set by the polling loop after each poll.
+        self._source_status = "STARTING"
+        self._source_name = None
+        self._last_good_fetch = None
+        self._source_reported_at = None
         # (active_events object, events) of the last multi_alert broadcast, reused on connect.
         self._last_alert_list = (None, [])
 
@@ -66,12 +74,28 @@ class WebSocketManager:
             "type": "history_sync", "data": history, "has_more": has_more,
         })
 
+    def set_source_health(self, status, source, last_good_fetch):
+        self._source_status = status
+        self._source_name = source
+        self._last_good_fetch = last_good_fetch
+        self._source_reported_at = time.time()
+
     async def health_handler(self, request):
+        """Always HTTP 200: a restart during a source outage would also drop every WebSocket."""
+        status = self._source_status
+        reported_at, fetched_at = self._source_reported_at, self._last_good_fetch
+        if reported_at is not None and time.time() - reported_at > HEALTH_REPORT_MAX_AGE:
+            status = "DEGRADED"
         return web.json_response({
-            "status": "OPERATIONAL",
+            "status": status,
             "version": self.version,
             "engine": "IRON SIGHT TACTICAL",
-            "timestamp": datetime.now(TIMEZONE).isoformat()
+            "timestamp": datetime.now(TIMEZONE).isoformat(),
+            "source": self._source_name,
+            "last_good_fetch": (
+                None if fetched_at is None
+                else datetime.fromtimestamp(fetched_at, TIMEZONE).isoformat()
+            ),
         })
 
     async def push_vapid_handler(self, request):
