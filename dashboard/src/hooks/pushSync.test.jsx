@@ -121,7 +121,11 @@ function fakeFetch(url, options = {}) {
   const land = () => {
     server.holds = { scope: body.scope, radius_km: body.radius_km, location: body.location };
   };
-  const behaviour = server.next.shift();
+  const behaviour = server.next.shift() ?? server.always;
+  if (behaviour === 'never') return new Promise(() => {});
+  if (behaviour === 'slow-504') {
+    return new Promise((resolve) => setTimeout(() => resolve(reply(504, {})), 16_000));
+  }
   if (behaviour?.startsWith('late')) {
     return new Promise((resolve, reject) => {
       setTimeout(() => {
@@ -223,6 +227,60 @@ describe('a request that arrives after it was given up', () => {
     await wait(10_000);
     expect(host.textContent).not.toContain(NOT_UPDATED);
     expect(server.posts).toEqual(['all', 'radius']);
+  });
+});
+
+describe('a server that is slow and failing', () => {
+  it('should not send the same settings over and over', async () => {
+    save(everywhere);
+    await render('panel');
+    server.posts = [];
+    server.always = 'slow-504';
+    await pickScope('radius');
+    await wait(3_600_000);
+    expect(server.posts).toEqual(['radius']);
+    expect(host.textContent).toContain(NOT_UPDATED);
+    server.always = null;
+    await goOnline();
+    expect(server.holds.scope).toBe('radius');
+    expect(host.textContent).not.toContain(NOT_UPDATED);
+  });
+});
+
+describe('a wizard closed while it is saving', () => {
+  const firstRun = { geoPermission: 'granted', notifyPermission: 'granted', scope: 'all', radiusKm: 5 };
+
+  async function saveNearMeThenPickAll() {
+    await render('wizard');
+    await click('Not now');
+    await click('Skip for now');
+    await act(async () => host.querySelector('input[value=radius]').click());
+    await click('Continue');
+    await click('Save');
+    await act(async () => host.querySelector('.alert-prefs-close').click());
+    await render('panel');
+    await pickScope('all');
+  }
+
+  it('should keep All alerts when the hung save times out', async () => {
+    save({ ...firstRun, location: HOME });
+    server.next = ['never'];
+    await saveNearMeThenPickAll();
+    await wait(60_000);
+    expect(api.prefs.scope).toBe('all');
+    expect(server.holds.scope).toBe('all');
+  });
+
+  it('should keep All alerts when the position arrives after that', async () => {
+    let locate;
+    navigator.geolocation.getCurrentPosition = (ok) => { locate = ok; };
+    save(firstRun);
+    await saveNearMeThenPickAll();
+    await wait(1000);
+    await act(async () => locate({ coords: { latitude: HOME[0], longitude: HOME[1] } }));
+    await wait(2000);
+    expect(api.prefs.scope).toBe('all');
+    expect(server.holds.scope).toBe('all');
   });
 });
 
@@ -348,6 +406,20 @@ describe('a change the server did not get', () => {
     expect(server.holds.radius_km).toBe(24);
   });
 
+  it('should ask for every alert again while the position is unknown, whatever the server has', async () => {
+    save(nearNoPosition);
+    sessionStorage.setItem(
+      STORAGE_KEYS.PUSH,
+      JSON.stringify({ pushEndpoint: 'https://push.test/1', pushClientToken: 't' }),
+    );
+    localStorage.setItem(
+      STORAGE_KEYS.PUSH_CONFIRMED,
+      JSON.stringify({ endpoint: 'https://push.test/1', scope: 'radius', radiusKm: 5, location: HOME }),
+    );
+    await render(null);
+    expect(server.holds).toMatchObject({ scope: 'all', location: null });
+  });
+
   it('should not send again on a reload when nothing differs', async () => {
     save(near);
     await render(null);
@@ -425,6 +497,31 @@ describe('two tabs', () => {
     await wait(1000);
     expect(server.posts).not.toContain('radius');
     expect(api.prefs.scope).toBe('all');
+  });
+
+  it('should not let a late narrow reply win before the storage event arrives', async () => {
+    save(everywhere);
+    await render('panel');
+    await wait(1000);
+    server.next = ['late'];
+    await pickScope('radius');
+    await wait(16_000);
+    otherTabSaves({ scope: 'all' });
+    await wait(5000);
+    expect(server.holds.scope).toBe('all');
+    expect(api.prefs.scope).toBe('all');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.UI)).scope).toBe('all');
+  });
+
+  it('should drop a save still waiting here when the other tab has saved', async () => {
+    save(near);
+    await render('panel');
+    await wait(100); // The registration at load has left a save in its 300 ms delay.
+    otherTabSaves({ scope: 'all' });
+    await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEYS.UI })));
+    await wait(1000);
+    expect(api.prefs.scope).toBe('all');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.UI)).scope).toBe('all');
   });
 
   it('should follow a change made in the other tab', async () => {

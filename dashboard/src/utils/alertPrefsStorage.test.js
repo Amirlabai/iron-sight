@@ -142,6 +142,17 @@ describe('alertPrefsStorage persist', () => {
     expect(local._map.size).toBe(writesAfterFirst);
   });
 
+  it('stores a value again after another tab replaced it', () => {
+    const write = () => {
+      schedulePersistPrefs({ ...basePrefs, scope: 'all' }, { partitions: ['ui'] });
+      vi.advanceTimersByTime(300);
+    };
+    write();
+    local.setItem(STORAGE_KEYS.UI, JSON.stringify({ ...basePrefs, scope: 'radius' }));
+    write();
+    expect(JSON.parse(local.getItem(STORAGE_KEYS.UI)).scope).toBe('all');
+  });
+
   it('flushPersistPrefs writes immediately with merged pending options', () => {
     schedulePersistPrefs(basePrefs, { partitions: ['map'] });
     flushPersistPrefs();
