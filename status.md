@@ -24,6 +24,17 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - [ ] After the deploy: confirm `POST_ARCHIVE: N posts saved` in the Render log and run the replay script with MongoDB as the source.
 - [ ] A lone alert with few towns near a large barrage can still get a wrong Gaza origin.
 
+### Alert in words on the phone (2027-01-02)
+
+- Cause: on a phone the sheet is fully hidden, so a live alert was only red shapes on the map. On a first visit the setup wizard covered the map during the alert.
+- `LiveAlertLine.jsx`, `liveAlertLine.js`: while there is a live alert, a line at the bottom says type, number of towns and the event time with "min ago". A tap returns to live and opens the sheet. All types are named, most dangerous first. The line does not use the simulation flag: the backend can set it on a real alert when a simulated one merges with it.
+- The line stays until there are no live alerts, also in history views. Without live data it says "NOT LIVE: LAST KNOWN STATE".
+- `App.jsx`: the setup wizard waits until there are no live alerts and the sheet is closed. An open wizard is hidden and comes back at the same step. On a phone the cookie notice also waits. Settings opened on purpose stay open.
+- `layout.css`: the map buttons and RETURN TO LIVE do not cover the line.
+- Tests: `liveAlertLine.test.js`, `App.liveAlertLine.test.jsx`.
+- [ ] The backend does not update the time of an event when the same alert comes back with more towns, so the time shown can be older than the last siren.
+- [ ] Check the line on a real iPhone and Android phone (home indicator, large text).
+
 ### No live data warning and ghost alerts (2027-01-02)
 
 - Cause: the dashboard showed "MONITORING AIRSPACE" and 0 / 0 / 0 also when it had no connection or no data. On connect the server did not send an empty alert list, so an ended alert could stay on the map after a reconnect.

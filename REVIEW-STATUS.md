@@ -142,7 +142,7 @@
 
 **Device verify (not code-only):**
 - History filter change → must **not** flash `RECONNECTING`
-- Collapsed peek = pill only; drag works ([`MOBILE_SHELL_SPEC.md`](.context/MOBILE_SHELL_SPEC.md))
+- Collapsed sheet is fully hidden; the arrow button or the live alert line opens it; dragging the tab row down closes it ([`MOBILE_SHELL_SPEC.md`](.context/MOBILE_SHELL_SPEC.md))
 - Safari tab vs Add to Home Screen → if mismatch only installed, tune `pwa-standalone-viewport`
 
 ---
@@ -152,8 +152,8 @@
 - **Authoritative mobile/shell contract:** [`.context/MOBILE_SHELL_SPEC.md`](.context/MOBILE_SHELL_SPEC.md) — read before bug fixes so peek/drag/header decisions are not reverted.
 - Priority **1–11** shipped 2026-05-17 (see table above).
 - **Follow-up pass:** mobile drag handle top-of-sheet, PWA `#0a0a0c` colors, clock interval, archive no auto-live, map resize refit, return-live fade, live-alert animate-on-new-id only.
-- **Concrete UX (do not regress):** collapsed peek = **drag pill only** (no tabs); mobile clock **below** 45px bar (not in bar); sheet `useMotionValue` Y; measured peek height.
+- **Concrete UX (do not regress):** collapsed sheet = **fully hidden** (no pill, no tabs), the arrow button or the live alert line opens it; mobile clock **below** 45px bar (not in bar); sheet `useMotionValue` Y; measured sheet height.
 - **Pass #2 (re-appended):** WS filter deps, context memo, leaflet peek var, lazy map, resize debounce, duplicate sidebar measure paths — see priority **12–16** and section rows above.
 - Remaining: priority **12–16** + open `[ ]` rows (drone rAF, PWA stale cache, `will-change`, etc.).
-- Smoke: cold load, **pill flush to bottom**, tab switch (no auto-expand), **history filter (no WS flash)**, Add to Home Screen vs Safari tab.
+- Smoke: cold load, **collapsed sheet fully hidden**, tab switch (no auto-expand), **history filter (no WS flash)**, Add to Home Screen vs Safari tab.
 

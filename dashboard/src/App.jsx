@@ -15,10 +15,12 @@ import { useTactical } from './context/TacticalContext';
 import MapViewer from './components/Map/MapViewer';
 import Sidebar from './components/Sidebar/Sidebar';
 import NoLiveDataBanner from './components/LiveData/NoLiveDataBanner';
+import LiveAlertLine from './components/LiveData/LiveAlertLine';
 import TacticalClock from './components/Header/TacticalClock';
 import { useMobileLayout } from './hooks/useMobileLayout';
 import { useCookieConsent } from './hooks/useCookieConsent';
 import { agentDebugLogThrottled } from './utils/agentDebugLog';
+import { isWizardAllowed } from './utils/liveAlertLine';
 import { FEED_NO_DATA } from './utils/liveFeed';
 import {
   getLiveStatusPillAriaLabel,
@@ -56,6 +58,9 @@ function SplashScreen({ progress }) {
   );
 }
 
+/** Escape on hidden settings must not close them. */
+const ignoreClose = () => {};
+
 function TacticalDashboard() {
   const {
     accepted: cookieAccepted,
@@ -75,6 +80,7 @@ function TacticalDashboard() {
     isLightMode,
     toggleThemeMode,
     liveFeed,
+    handleTabChange,
   } = useTactical();
 
   const {
@@ -96,11 +102,33 @@ function TacticalDashboard() {
   const iconSize = isMobile ? 18 : 20;
   const statusCompact = isMobile;
 
+  const hasLiveAlertLine = isMobile && liveEvents.length > 0;
+  const wizardAllowed = isWizardAllowed(liveEvents, isMobile && isSidebarExpanded);
+
   React.useEffect(() => {
-    if (shouldShowAlertWizard(isReady, alertPrefs)) {
+    if (wizardAllowed && shouldShowAlertWizard(isReady, alertPrefs)) {
       openWizard();
     }
-  }, [isReady, alertPrefs.complete, alertPrefs.wizardDismissed, openWizard]);
+  }, [wizardAllowed, isReady, alertPrefs.complete, alertPrefs.wizardDismissed, openWizard]);
+
+  // A tap on the live alert line puts open settings aside (still mounted, nothing is lost)
+  // until the sheet is closed again.
+  const [settingsAside, setSettingsAside] = React.useState(false);
+
+  const settingsHidden = settingsAside && isSidebarExpanded;
+
+  const openSettings = () => {
+    setSettingsAside(false);
+    openPreferencesPanel();
+  };
+
+  const openLiveAlerts = () => {
+    setSettingsAside(true);
+    // The map and the counters must show the live alert, not an old event.
+    if (viewMode === 'archive' || viewMode === 'timeframe') returnToLive();
+    handleTabChange('live');
+    setIsSidebarExpanded(true);
+  };
 
   React.useEffect(() => {
     if (typeof PerformanceObserver === 'undefined') return undefined;
@@ -155,7 +183,7 @@ function TacticalDashboard() {
                 isMobile={isMobile}
                 iconSize={iconSize}
                 prefsActive={alertPrefs.scope !== 'all'}
-                onOpenPreferences={openPreferencesPanel}
+                onOpenPreferences={openSettings}
                 isLightMode={isLightMode}
                 onToggleThemeMode={toggleThemeMode}
               />
@@ -212,26 +240,31 @@ function TacticalDashboard() {
           </button>
         )}
 
+        {/* Hidden, not closed, while it has to wait: it comes back at the same step. */}
         {showWizard && (
-          <AlertPreferencesWizard
-            prefs={alertPrefs}
-            onSkip={skipOnboarding}
-            requestNotificationPermission={requestNotificationPermission}
-            requestGeolocation={requestGeolocation}
-            completeOnboarding={completeOnboarding}
-          />
+          <div hidden={!wizardAllowed}>
+            <AlertPreferencesWizard
+              prefs={alertPrefs}
+              onSkip={wizardAllowed ? skipOnboarding : undefined}
+              requestNotificationPermission={requestNotificationPermission}
+              requestGeolocation={requestGeolocation}
+              completeOnboarding={completeOnboarding}
+            />
+          </div>
         )}
 
         {showPreferencesPanel && (
-          <AlertPreferencesPanel
-            prefs={alertPrefs}
-            onClose={closePreferencesPanel}
-            setPrefs={setPrefs}
-            flushPersistPrefs={flushPersistPrefs}
-            requestNotificationPermission={requestNotificationPermission}
-            requestGeolocation={requestGeolocation}
-            syncPushFromPrefs={syncPushFromPrefs}
-          />
+          <div hidden={settingsHidden}>
+            <AlertPreferencesPanel
+              prefs={alertPrefs}
+              onClose={settingsHidden ? ignoreClose : closePreferencesPanel}
+              setPrefs={setPrefs}
+              flushPersistPrefs={flushPersistPrefs}
+              requestNotificationPermission={requestNotificationPermission}
+              requestGeolocation={requestGeolocation}
+              syncPushFromPrefs={syncPushFromPrefs}
+            />
+          </div>
         )}
 
         {!isReady && <SplashScreen progress={loadingProgress} />}
@@ -265,8 +298,11 @@ function TacticalDashboard() {
       )}
       <AccessibilityToolbar />
 
+      {hasLiveAlertLine && <LiveAlertLine onOpen={openLiveAlerts} />}
+
+      {/* On a phone it would take the room of the alert, so it waits. Nothing loads before Accept. */}
       <CookieNotice
-        show={showBanner}
+        show={showBanner && !hasLiveAlertLine}
         onAccept={acceptCookies}
         onEssentialOnly={dismissCookies}
       />
