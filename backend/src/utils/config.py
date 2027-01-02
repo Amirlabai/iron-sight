@@ -23,6 +23,13 @@ MAX_IRAN_THRESHOLD = 50
 MISSILE_MERGE_GAP_KM = 5.0
 MISSILE_MERGE_WINDOW_S = 300
 
+# --- Early Warning Memory ---
+# The first wave ends the early warning, but later waves belong to it too. A
+# missile alert can be Iran/Yemen this long after a warning named its town.
+# Channel posts 2026-04 to 2027-01: 96% of the missile posts on warned towns
+# came within 20 minutes, 86% within 15.
+WARNING_MEMORY_S = 1200
+
 # --- Hull Inflation Factors ---
 DEFAULT_INFLATION_FACTOR = 1.0
 DRONE_INFLATION_FACTOR = 1.5
@@ -46,6 +53,8 @@ COLLECTION_INFILTRATION = "infiltration_history"
 COLLECTION_SEISMIC = "seismic_history"
 COLLECTION_NEWSFLASH = "newsflash_history"
 COLLECTION_LOGS = "event_logs"
+COLLECTION_POSTS = "telegram_posts"  # original alert posts, for exact replays
+POST_RETENTION_DAYS = 365
 
 # --- Security ---
 MISSION_KEY = os.getenv("MISSION_KEY")
