@@ -18,6 +18,17 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 - Regression test: `tests/test_all_clear_regression.py` replays the real posts of 2027-01-02, 01:58 to 02:47.
 - [ ] Alerts posted while the backend restarts appear on the map but send no notification.
 
+### Push notifications were lost without a trace (2027-01-02)
+
+- Cause: all subscribers shared one VAPID claims dict, so only the first push host got a valid token. Messages had no TTL and no timeout, were sent one at a time inside the polling loop, and one unexpected error stopped all later sends.
+- `push_manager.py`: new claims for each send, TTL 120 s, 10 s timeout, `Urgency: high`, and 10 sends at once in their own threads. An error stays with its subscriber. Only 404/410 removes a subscription.
+- `main.py`: push runs in the background, so polling and Telegram do not wait for it. At a clean shutdown it gets 12 seconds to finish.
+- Two fan-outs can overlap. A lock for each subscriber prevents a double notification; if the first send fails, the second one sends.
+- Log: one `PUSH_FANOUT` line per fan-out (sent, failed, removed, duration). Endpoints are not logged.
+- Test: `tests/test_push_delivery.py`.
+- [ ] After deploy, confirm a real push on two phone brands (different push hosts).
+- [ ] A failed send is tried again only at the next alert change, not by a timer.
+
 ### Missile event clustering: one barrage is one event (2027-01-02)
 
 - Cause: the Telegram channel splits a barrage into many posts. The merge rule used area names that are not in the city data, needed equal guessed origins, and measured center to center.
