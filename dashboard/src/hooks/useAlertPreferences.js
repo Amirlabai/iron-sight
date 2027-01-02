@@ -390,7 +390,10 @@ export function useAlertPreferences() {
         const closes = wizardClosesRef.current;
         loc = await requestGeolocation();
         // Closed while searching: a scope picked since then must not be replaced.
-        if (wizardClosesRef.current !== closes) return { ok: true };
+        if (wizardClosesRef.current !== closes) {
+          syncPushFromPrefs();
+          return { ok: true };
+        }
       }
       const scopeFallback = effectiveScope(scope, Boolean(loc)) !== scope;
 
@@ -421,7 +424,7 @@ export function useAlertPreferences() {
       closeWizard();
       return { ok: true };
     },
-    [registerPush, requestGeolocation, setPrefs, closeWizard],
+    [registerPush, syncPushFromPrefs, requestGeolocation, setPrefs, closeWizard],
   );
 
   const skipOnboarding = useCallback(() => {
@@ -435,15 +438,20 @@ export function useAlertPreferences() {
     const onStorage = (event) => {
       if (event.key === STORAGE_KEYS.UI) adoptOtherTab({ otherIsNewer: true });
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') resyncPush();
+    };
     const sw = navigator.serviceWorker;
     sw?.addEventListener('controllerchange', resyncPush);
     window.addEventListener('online', resyncPush);
     window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       sw?.removeEventListener('controllerchange', resyncPush);
       window.removeEventListener('online', resyncPush);
       window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [resyncPush, adoptOtherTab]);
 

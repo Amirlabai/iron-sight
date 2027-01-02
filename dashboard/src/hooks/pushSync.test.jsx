@@ -231,6 +231,42 @@ describe('a request that arrives after it was given up', () => {
 });
 
 describe('a server that is slow and failing', () => {
+  async function showPage(state) {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  }
+
+  it('should try once each time the app returns to the foreground', async () => {
+    save(near);
+    await render('panel');
+    server.always = 'slow-504';
+    await pickScope('all');
+    await render(null);
+    await wait(60_000);
+    expect(server.holds.scope).toBe('radius');
+
+    server.posts = [];
+    for (let returns = 1; returns <= 5; returns += 1) {
+      await showPage('hidden');
+      await wait(60_000);
+      expect(server.posts).toHaveLength(returns - 1);
+      await showPage('visible');
+      await wait(60_000);
+      expect(server.posts).toHaveLength(returns);
+    }
+
+    server.always = null;
+    await showPage('hidden');
+    await showPage('visible');
+    await wait(1000);
+    expect(server.holds.scope).toBe('all');
+    server.posts = [];
+    await showPage('hidden');
+    await showPage('visible');
+    await wait(1000);
+    expect(server.posts).toEqual([]);
+  });
+
   it('should not send the same settings over and over', async () => {
     save(everywhere);
     await render('panel');
@@ -250,17 +286,32 @@ describe('a server that is slow and failing', () => {
 describe('a wizard closed while it is saving', () => {
   const firstRun = { geoPermission: 'granted', notifyPermission: 'granted', scope: 'all', radiusKm: 5 };
 
-  async function saveNearMeThenPickAll() {
+  async function saveNearMeThenClose(firstStep = 'Not now') {
     await render('wizard');
-    await click('Not now');
+    await click(firstStep);
     await click('Skip for now');
     await act(async () => host.querySelector('input[value=radius]').click());
     await click('Continue');
     await click('Save');
     await act(async () => host.querySelector('.alert-prefs-close').click());
+  }
+
+  async function saveNearMeThenPickAll() {
+    await saveNearMeThenClose();
     await render('panel');
     await pickScope('all');
   }
+
+  it('should still register for push when closed during the location search', async () => {
+    let locate;
+    navigator.geolocation.getCurrentPosition = (ok) => { locate = ok; };
+    save({ ...firstRun, notifyPermission: 'default' });
+    await saveNearMeThenClose('Enable notifications');
+    expect(server.posts).toEqual([]);
+    await act(async () => locate({ coords: { latitude: HOME[0], longitude: HOME[1] } }));
+    await wait(1000);
+    expect(server.holds).toMatchObject({ scope: 'all' });
+  });
 
   it('should keep All alerts when the hung save times out', async () => {
     save({ ...firstRun, location: HOME });
