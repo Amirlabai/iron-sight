@@ -17,9 +17,10 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 | Constant | Value | File |
 |----------|-------|------|
 | `MOBILE_LAYOUT_BREAKPOINT` | `1024` | `dashboard/src/utils/constants.js` |
-| `MOBILE_SIDEBAR_HEIGHT_RATIO` | `0.78` | same |
-| `MOBILE_SIDEBAR_PEEK_PX` | `44` (fallback only) | same |
-| CSS `--mobile-sheet-peek` | Set at runtime from measured peek | `layout.css`, `Sidebar.jsx` |
+| `MOBILE_SIDEBAR_HEIGHT_RATIO` | `0.6` | same |
+| `MOBILE_SIDEBAR_PEEK_PX` | `44` (not used) | same |
+| CSS `--mobile-sheet-peek` | Always `0px` | `layout.css`, `Sidebar.jsx` |
+| CSS `--live-alert-dock-h` | Measured height of the live alert line plus the cookie notice; `0px` without a live alert | `layout.css`, `LiveAlertDock.jsx` |
 
 **Do not** use a separate `768px` breakpoint for shell behavior without unifying JS + CSS (see `REVIEW-STATUS.md` → `breakpoint-1024-768`).
 
@@ -27,38 +28,52 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 
 ## Mobile bottom sheet (≤1024px)
 
-### Collapsed peek — handle only
+### Collapsed — fully hidden
 
-- **Visible when collapsed:** drag strip + pill only. **No** LIVE | HISTORY | SANDBOX tabs.
-- **Rationale:** Space-saving; user drags up to reveal tabs + content.
-- **Do not** include `.sidebar-tabs` in peek height measurement or show tabs in collapsed state.
+- **Visible when collapsed:** nothing of the sheet. No pill, no peek (`0px`), **no** LIVE | HISTORY tabs.
+- **Ways in:** the arrow button `.sidebar-expand-btn` (bottom left, `App.jsx`), and during an alert the live alert line.
+- **Ways out:** drag the tab row down, or tap the map.
+- **Do not** show tabs in collapsed state.
+
+### Live alert line
+
+- `LiveAlertDock.jsx`: while there is at least one live event, a button at the bottom edge says type, number of towns and minutes since the start. Words: `utils/liveAlertLine.js`.
+- It goes away **only** when the list of live events is empty. Not on a timer, not when data is stale, not in archive/timeframe, not when the sheet is open.
+- **Several alerts:** every type is named, most dangerous first, and long text wraps; do not shorten it. Towns are counted once over all alerts. Time is `latest ..., first ...`.
+- **Time:** from the event `time`. A time without an offset is Israel time, also on a phone abroad.
+- **No live data:** the line stays and adds `NOT LIVE: LAST KNOWN STATE`.
+- **Tap:** opens the sheet on the LIVE tab. It does not leave archive/timeframe.
+- **Nothing covers it:** the line and the cookie notice share one fixed container (line on top). Its height is `--live-alert-dock-h`; the arrow button, high contrast, CENTER, map controls, RETURN TO LIVE and the sheet content move up by it. New fixed items at the bottom must use it too.
+
+### Setup wizard and settings during an alert
+
+- The setup wizard does not open while a live event exists (also on desktop). If it is already open it is hidden, and comes back at the same step when there are no live events.
+- Settings that the user opened stay open and end above the line. A tap on the line hides them until the sheet is closed; typed values are kept.
 
 ### DOM order (sidebar)
 
-1. `.sidebar-drag-zone` (`ref={peekChromeRef}`) — peek measurement target  
-2. `.sidebar-tabs`  
-3. `.tab-content`
+1. `.sidebar-tabs` — also the drag handle  
+2. `.tab-content`
 
 ### Position & collapse math
 
 - Sheet: `position: fixed; bottom: 0; left: 0; right: 0` (viewport-bottom flush, not only `main-content`).
-- **Collapsed offset:** `collapsedY = sidebar.offsetHeight - peekChrome.offsetHeight` via `ResizeObserver` on both nodes.  
-  **Do not** use `window.innerHeight * MOBILE_SIDEBAR_HEIGHT_RATIO - PEEK` alone (header steals height → wrong peek slice).
-- **Runtime CSS var:** `document.documentElement.style.setProperty('--mobile-sheet-peek', …)` for return-live bar positioning.
+- **Collapsed offset:** `collapsedY` = measured sidebar height, via `ResizeObserver`.  
+  **Do not** use `window.innerHeight * MOBILE_SIDEBAR_HEIGHT_RATIO - PEEK` alone (the measured height can differ).
+- **Runtime CSS var:** `--mobile-sheet-peek` is set to `0px`; the return-live bar uses it.
 
 ### Drag (Framer Motion)
 
 - `drag={isMobile ? 'y' : false}` — no drag on desktop.
-- `dragListener={false}` — drag starts from `.sidebar-drag-zone` via `useDragControls().start(e)`.
+- `dragListener={false}` — drag starts from `.sidebar-tabs` via `useDragControls().start(e)`.
 - **Position:** `useMotionValue` + `style={{ y: sheetY }}`. Animate with `animate(sheetY, target)` on state change.
 - **Do not** use `animate={{ y: … }}` on the same axis as drag — it fights the gesture and prevents pulling down.
 - Snap on `onDragEnd`: offset/velocity thresholds; else snap by `sheetY.get() < collapsedY * 0.5`.
 - **Tab change does not expand sheet** — `handleTabChange` only sets `activeTab` (no `setIsSidebarExpanded(true)`).
 
-### Drag strip styling
+### Sheet edges
 
-- Pill via `.sidebar-drag-zone::after` (~40×5px), not a full-width gradient bar.
-- Safe area: `padding-bottom: calc(8px + env(safe-area-inset-bottom))` on drag zone only; sidebar `padding-bottom: 0`.
+- Sidebar `padding-bottom: 0`; only `.tab-content` has bottom padding, equal to `--live-alert-dock-h`.
 - Sheet `border-top` separates map from panel; avoid extra bottom padding on `.sidebar`.
 
 ### Desktop sidebar
@@ -124,8 +139,8 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 
 ## Return to live (mobile archive/timeframe)
 
-- Header button hidden ≤1024px; fixed `.sidebar-return-live` bar above peek.
-- `bottom: calc(var(--mobile-sheet-peek) + env(safe-area-inset-bottom) + 8px)`.
+- Header button hidden ≤1024px; fixed `.sidebar-return-live` bar at the bottom, above the live alert line if there is one.
+- `bottom: calc(var(--mobile-sheet-peek) + max(env(safe-area-inset-bottom), var(--live-alert-dock-h)) + 8px)`.
 
 ---
 
@@ -134,6 +149,7 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 | Concern | Primary files |
 |---------|----------------|
 | Sheet peek / drag | `Sidebar.jsx`, `layout.css` (mobile block), `constants.js` |
+| Live alert line | `LiveAlertDock.jsx`, `LiveAlertDock.css`, `liveAlertLine.js`, `layout.css` (mobile block), `App.jsx` |
 | Header / clock | `layout.css` (shell), `App.css` (clock typography), `App.jsx` |
 | Boot / WS | `TacticalProvider.jsx`, `App.jsx` |
 | PWA colors | `vite.config.js`, `index.html` |
@@ -143,11 +159,11 @@ Documents **intentional** mobile/dashboard UX decisions so bug fixes do not rein
 
 ## Anti-patterns (regression list)
 
-1. Showing tabs in collapsed peek  
+1. Showing tabs while collapsed  
 2. Measuring peek with `window.innerHeight * 0.78`  
 3. `animate={{ y }}` + drag on same element  
 4. Clock as second row in mobile header  
 5. `padding-bottom` on whole sidebar pushing peek off bottom  
-6. Full-width “handle bar” gradient (user expects pill only)  
+6. Full-width “handle bar” gradient (the collapsed sheet shows no handle)  
 7. Auto-expand sidebar on tab switch  
 8. Re-adding `isReady` to WebSocket effect deps  

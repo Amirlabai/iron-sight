@@ -59,14 +59,14 @@ Full contract: [MOBILE_SHELL_SPEC.md](./MOBILE_SHELL_SPEC.md). Summary:
 
 | State | What user sees |
 |--------|----------------|
-| **Collapsed** | Drag pill strip only (no tab labels). Pull up to expand. |
-| **Expanded** | Tabs (LIVE / HISTORY / SANDBOX) + panel content. |
+| **Collapsed** | Nothing of the sheet. The arrow button (bottom left) opens it. During an alert the live alert line is at the bottom edge and opens it too. |
+| **Expanded** | Tabs (LIVE / HISTORY) + panel content. |
 
-*   **Peek measurement:** `.sidebar-drag-zone` height only (not tabs).
-*   **Collapse offset:** measured `sidebarHeight - peekHeight`, not viewport × 0.78.
+*   **Live alert line** (`LiveAlertDock.jsx`): solid panel background, 3px top border and shield icon in the alert colour (`CATEGORY_COLORS`) of the most dangerous type, title 16px bold and details 15px in `--text-main`. Without live data: dashed border and an orange `NOT LIVE: LAST KNOWN STATE` (same orange as the no live data strip).
+*   **Collapse offset:** measured sidebar height, not viewport × ratio.
 *   **Drag:** `useMotionValue(y)` — never `animate={{ y }}` on the draggable aside.
 *   **Tab tap:** switches panel only; does not force-expand the sheet.
-*   **Handle:** ~40px pill (`::after`), safe-area on drag zone; sheet flush to viewport bottom (`position: fixed`).
+*   **Handle:** the tab row; sheet flush to viewport bottom (`position: fixed`).
 
 ### **F. MOBILE HEADER (≤1024px)**
 
