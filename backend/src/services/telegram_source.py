@@ -21,6 +21,8 @@ Semantics:
 - Unrecognised posts are dropped.
 - A page without any post (changed markup, consent or error page with HTTP 200)
   is a failed fetch, never "no alerts": the channel always shows recent posts.
+- A second page (burst gap, restore) that fails costs one poll. If it fails again,
+  the posts in hand are served without it, and the poll does not count as good.
 """
 
 import html
@@ -182,6 +184,8 @@ class TelegramAlertSource:
         self.last_fetch = 0.0
         self.last_ok = None
         self.last_error = None
+        self._extra_page_retry = False  # the last poll stopped at a failed second page
+        self._extra_page_error = None  # this poll goes on without a second page
 
     @property
     def healthy(self):
@@ -195,8 +199,9 @@ class TelegramAlertSource:
                     resp.request_info, resp.history, status=resp.status, message="t.me preview"
                 )
             posts = extract_posts(await resp.text())
-        # An older page is empty only at the start of a channel, so at a low post id.
-        if before and before > POSTS_PER_PAGE:
+        # After last_id there are posts: the first page showed them. An older page is empty
+        # only at the start of a channel, so at a low post id.
+        if after or (before and before > POSTS_PER_PAGE):
             self._require_posts(posts)
         return posts
 
@@ -206,15 +211,31 @@ class TelegramAlertSource:
             raise ValueError("page has no recognisable posts")
         return posts
 
+    async def _fetch_extra(self, session, **page):
+        """A second page. Raises once, to try again; then gives no posts instead."""
+        try:
+            return await self._fetch(session, **page)
+        except Exception as e:
+            if not self._extra_page_retry:
+                self._extra_page_retry = True
+                raise
+            self._extra_page_error = f"{type(e).__name__}: {e}"
+            logger.warning(f"TELEGRAM_EXTRA_PAGE_SKIPPED: {page} {self._extra_page_error}")
+            return []
+
     async def poll(self, session):
         """Fetch new posts (at most every poll_seconds) and return the current batch."""
         now = time.time()
         if now - self.last_fetch >= self.poll_seconds:
             self.last_fetch = now
+            self._extra_page_error = None
             try:
                 await self._ingest(session, now)
-                # Not `now`: a slow first poll would count as unhealthy and lose its batch.
-                self.last_ok, self.last_error = time.time(), None
+                self.last_error = self._extra_page_error
+                if not self._extra_page_error:
+                    # Not `now`: a slow first poll would count as unhealthy and lose its batch.
+                    self.last_ok = time.time()
+                    self._extra_page_retry = False
             except Exception as e:  # network, throttling, markup change
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.warning(f"TELEGRAM_FETCH_FAILED: {self.last_error}")
@@ -232,9 +253,8 @@ class TelegramAlertSource:
                 f"restored_posts={len(restored)}"
             )
             return
-        if posts[0][0] > self.last_id + 1:  # burst gap
-            # Never empty: the posts of the first page are also newer than last_id.
-            posts = self._require_posts(await self._fetch(session, after=self.last_id)) + posts
+        if posts[0][0] > self.last_id + 1:
+            posts = await self._fetch_extra(session, after=self.last_id) + posts  # burst gap
         for pid, text, posted_at in sorted({p[0]: p for p in posts}.values()):
             if pid <= self.last_id:
                 continue
@@ -270,7 +290,7 @@ class TelegramAlertSource:
         for _ in range(MAX_RESTORE_PAGES):
             if min(p[2].timestamp() for p in by_id.values()) < cutoff:
                 break
-            older = [p for p in await self._fetch(session, before=min(by_id)) if p[0] not in by_id]
+            older = [p for p in await self._fetch_extra(session, before=min(by_id)) if p[0] not in by_id]
             if not older:
                 break
             by_id.update({p[0]: p for p in older})
