@@ -27,10 +27,16 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 - ID-driven lifecycle: `EventStore` (stub per relay ID + one master analysis per cluster); master assignment clusters on union cities; 10s end grace; 20 min inactivity timeout (`lifecycle.maintain_lifecycle`). Relay ingest in `relay_ingest.ingest_relay_batch`; clearance without `alert_id` ends all live events when `CLEARANCE_BROADCAST_ALL_WHEN_UNKNOWN_ID`. Duplicate relay ticks (+0 cities) skip reprocess, broadcast, DB `UPDATED`, and cluster timeout extension.
 - Missile origin pipeline: `missile_origins.build_missile_origins` shared by `threat_processor`, `cluster_utils` merge, and `archive_normalize`.
 - Live RAM uses coord-based hulls; polygon hulls built only for WebSocket broadcast and DB persist.
-- Strategic origins (Iran/Yemen) gated by warning-shaped `newsFlash` (`data` or `cities` present).
+- Strategic origins (Iran/Yemen) gated by warning-shaped `newsFlash` (`data` or `cities` present): an active one, or one that named a town of the alert in the last 20 minutes (`WARNING_MEMORY_S`, `EventStore.was_warned`). An all-clear removes its towns from this memory.
+- Telegram mode saves each original post in `telegram_posts` (background task, deleted after 1 year). `backend/scripts/replay_posts.py` replays a time range.
 - When **≥2** geometric origin candidates exist, `origin_ml.resolve_origin_ml` picks the winner from **verified** `salvo_history` / `drone_history` (labels: `verified`, `manual_origin`, `trajectories[0].origin`).
 - newsFlash persisted to `newsflash_history` with `lifecycle_status` (`ended` / `superseded` / `cleared`); excluded from origin ML.
 - newsFlash ghosts superseded by overlapping confirmed missile alerts.
+
+## Operator access
+
+- `MISSION_KEY` (backend) must be set. `src/api/mission_auth.py` refuses all protected history routes if it is missing or if `X-Mission-Key` does not match.
+- No secret has a default value in the code. `tests/test_no_leaked_secrets.py` compares local `.env` secrets with the tracked files.
 
 ## Architecture
 

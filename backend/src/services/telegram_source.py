@@ -22,8 +22,10 @@ Semantics:
 - A page without any post (changed markup, consent or error page with HTTP 200)
   is a failed fetch, never "no alerts": the channel always shows recent posts.
 - A second page (burst gap, restore) that fails costs one poll. If it fails again,
-  the posts in hand are served without it. The skipped posts are never read, so the
+  the posts in hand are served without it. The skipped posts are never read or saved, so the
   source is not healthy for `restore_window` seconds: they can hold active alerts.
+- Every post read from the channel is kept in `unsaved_posts` until
+  `PostArchive` stores it, so an alert can be replayed exactly.
 """
 
 import html
@@ -82,6 +84,9 @@ COUNTDOWN_SUFFIX = re.compile(r"\s*\((?:[^()]*(?:שני|דק)[^()]*|מיידי)\
 # About 20 posts per page; a large barrage has about 60 posts in 20 minutes.
 MAX_RESTORE_PAGES = 15
 POSTS_PER_PAGE = 20
+
+# Posts waiting for the database. The oldest are dropped above this.
+MAX_UNSAVED_POSTS = 5000
 
 _ws = lambda s: re.sub(r"\s+", "", s)
 _COMMA_TOKENS = sorted(
@@ -167,6 +172,10 @@ def parse_post(pid, text, posted_at, tz=None):
     }
 
 
+class EmptyPage(ValueError):
+    """A page (HTTP 200) without any post, where there must be posts."""
+
+
 class TelegramAlertSource:
     def __init__(self, channel, poll_seconds=5.0, active_window=90, max_post_age=300,
                  stale_after=30, tz=None, restore_window=0):
@@ -182,6 +191,7 @@ class TelegramAlertSource:
         self.pending_clearances = []
         self.restore_window = restore_window
         self.pending_restored = []
+        self.unsaved_posts = {}  # post id -> (post id, text, posted_at)
         self.last_fetch = 0.0
         self.last_ok = None
         self.last_error = None
@@ -216,7 +226,7 @@ class TelegramAlertSource:
     @staticmethod
     def _require_posts(posts):
         if not posts:
-            raise ValueError("page has no recognisable posts")
+            raise EmptyPage("page has no recognisable posts")
         return posts
 
     async def _fetch_extra(self, session, **page):
@@ -251,10 +261,17 @@ class TelegramAlertSource:
                 logger.warning(f"TELEGRAM_FETCH_FAILED: {self.last_error}")
         return self._batch(now)
 
+    def _keep_for_archive(self, posts):
+        for post in posts:
+            self.unsaved_posts[post[0]] = post
+        for pid in sorted(self.unsaved_posts)[:-MAX_UNSAVED_POSTS]:
+            del self.unsaved_posts[pid]
+
     async def _ingest(self, session, now):
         # Raise before any state changes: last_id and the restore must survive a bad page.
         posts = self._require_posts(await self._fetch(session))
         if self.last_id is None:
+            self._keep_for_archive(posts)
             restored = await self._recent_alerts(session, posts) if self.restore_window else []
             self.last_id = posts[-1][0]
             self.pending_restored = restored
@@ -265,6 +282,7 @@ class TelegramAlertSource:
             return
         if posts[0][0] > self.last_id + 1:
             posts = await self._fetch_extra(session, after=self.last_id) + posts  # burst gap
+        self._keep_for_archive(p for p in posts if p[0] > self.last_id)
         for pid, text, posted_at in sorted({p[0]: p for p in posts}.values()):
             if pid <= self.last_id:
                 continue
@@ -277,6 +295,7 @@ class TelegramAlertSource:
             if parsed is None:
                 logger.info(f"TELEGRAM_SKIP: post {pid} unrecognised: {text[:60]!r}")
                 continue
+            parsed["postedAt"] = posted_at.timestamp()
             if parsed["kind"] == "clearance":
                 cleared = set(parsed["clearedCities"])
                 self.pending_clearances.append(parsed)
@@ -304,6 +323,7 @@ class TelegramAlertSource:
             if not older:
                 break
             by_id.update({p[0]: p for p in older})
+            self._keep_for_archive(older)
         recent = []
         for pid, text, posted_at in sorted(by_id.values()):
             parsed = parse_post(pid, text, posted_at, self.tz)

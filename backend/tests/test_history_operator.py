@@ -66,7 +66,7 @@ async def test_update_without_mutate_callback_does_not_broadcast(history_api):
         "origin_coords": [15.0, 44.0],
     })
 
-    with patch("src.api.history_operator.MISSION_KEY", "test-key"):
+    with patch("src.api.mission_auth.MISSION_KEY", "test-key"):
         resp = await history_api.update_history_handler(request)
     assert resp.status == 200
     history_api.db.save_alert.assert_awaited_once()

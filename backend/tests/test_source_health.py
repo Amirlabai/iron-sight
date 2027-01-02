@@ -6,10 +6,12 @@ the network, the database, the threat analysis and the clock."""
 
 import asyncio
 import html
+import importlib.util
 import json
 import time
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -87,7 +89,7 @@ class _Response:
 
 
 async def _run(monkeypatch, steps, source="telegram", relay_url=RELAY, bad=None, on_poll=None,
-               build=None, polls=300):
+               build=None, polls=300, save_posts=None):
     """Run main() until `steps` (one page, body or error for each request) are used up."""
     clock = {"now": time.time()}
     monkeypatch.setattr(time, "time", lambda: clock["now"])
@@ -155,11 +157,14 @@ async def _run(monkeypatch, steps, source="telegram", relay_url=RELAY, bad=None,
             await on_poll(created[0])
         if count["polls"] >= polls:
             raise asyncio.CancelledError
+        for _ in range(3):
+            await asyncio.sleep(0)  # let the background tasks run
 
     db = MagicMock(
         ensure_push_indexes=AsyncMock(), log_event=AsyncMock(), save_alert=AsyncMock(),
         get_archived_alert_ids=AsyncMock(return_value=set()),
         get_consolidated_history_page=AsyncMock(return_value=([], False)),
+        save_posts=save_posts or AsyncMock(),
     )
     fakes = {
         "MongoManager": lambda: db,
@@ -437,6 +442,68 @@ async def test_exception_from_the_telegram_poll_sends_degraded(monkeypatch):
     assert run.sent == [DEGRADED, [], OPERATIONAL]
 
 
+@pytest.mark.parametrize("save", ["works", "raises", "hangs"])
+async def test_saving_the_posts_changes_nothing_about_alerts_or_health(monkeypatch, save):
+    async def raises(*_args):
+        raise ConnectionError("database down")
+
+    async def hangs(*_args):
+        await asyncio.Event().wait()
+
+    save_posts = AsyncMock(side_effect={"works": None, "raises": raises, "hangs": hangs}[save])
+    alert, late = (101, _alert_text("ניר עוז"), 0), (120, _alert_text("אילת"), 0)
+    run = await _run(
+        monkeypatch,
+        [_page(OLD), _page(OLD, alert), "", *[_page(late), ""] * 2, _page(OLD, alert, late)],
+        save_posts=save_posts,
+    )
+    assert run.sent == [
+        [], OPERATIONAL, ["tg-101"], OPERATIONAL, OPERATIONAL, OPERATIONAL,
+        ["tg-101", "tg-120"], DEGRADED, DEGRADED,
+    ]
+    save_posts.assert_awaited()
+
+
+async def test_posts_in_hand_are_saved_when_a_second_page_is_given_up(monkeypatch):
+    source, poll = _source_with_dead_second_page("", monkeypatch)
+    late = (115, _alert_text("אילת"), 0)
+    await poll(OLD)
+    await poll(late)  # discarded, so nothing of it is saved yet
+    assert sorted(source.unsaved_posts) == [100]
+    await poll(late)
+    assert sorted(source.unsaved_posts) == [100, 115]
+
+
+async def test_replay_script_can_read_to_the_end_of_the_channel(monkeypatch):
+    """There the page after the newest post is empty, which is not an error for the script."""
+    path = Path(__file__).parents[1] / "scripts" / "replay_posts.py"
+    spec = importlib.util.spec_from_file_location("replay_posts", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    posts = [(pid, _alert_text("אילת"), 500 - pid) for pid in range(100, 131)]
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def get(self, url, **_kwargs):
+            key, _, value = url.partition("?")[2].partition("=")
+            if key == "after":
+                return _Response(_page(*[p for p in posts if p[0] > int(value)][:20]))
+            return _Response(_page(*[p for p in posts if not key or p[0] < int(value)][-20:]))
+
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    now = datetime.now(timezone.utc)
+    found = await script.posts_from_channel("x", now - timedelta(hours=1), now)
+    assert [p[0] for p in found] == [p[0] for p in posts]
+
+
 # --- One bad alert
 
 
@@ -586,6 +653,7 @@ async def test_health_endpoint_follows_the_source(monkeypatch):
 
 async def test_health_endpoint_is_always_http_200(monkeypatch):
     clock = {"now": 1_800_000_000.0}
+    monkeypatch.setattr("src.api.mission_auth.MISSION_KEY", "operator")
     monkeypatch.setattr("src.api.ws_manager.time.time", lambda: clock["now"])
     manager = WebSocketManager(MagicMock(), engine=MagicMock(), version="1.2.3")
     async with TestClient(TestServer(manager.app)) as client:
@@ -594,7 +662,10 @@ async def test_health_endpoint_is_always_http_200(monkeypatch):
                 assert response.status == 200
                 return await response.json()
 
-        body = await get()
+        body = await get()  # public: no operator key in the request
+        assert set(body) == {
+            "status", "version", "engine", "timestamp", "source", "last_good_fetch",
+        }
         assert body["status"] == "STARTING" and body["last_good_fetch"] is None
         assert body["version"] == "1.2.3" and body["engine"] and body["timestamp"]
 

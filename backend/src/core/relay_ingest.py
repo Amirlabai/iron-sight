@@ -55,20 +55,31 @@ async def ingest_relay_batch(store, alerts, dm, processor, db, telegram_notifier
 
             if a_type not in ("missiles", "hostileAircraftIntrusion", "terroristInfiltration", "earthQuake", "newsFlash"):
                 continue
-            if not alert_id or alert_id in archived:
+            if not alert_id:
                 continue
             restored = bool(alert_payload.get("restored"))
-            seen_at = alert_payload.get("postedAt", now) if restored else now
+            posted_at = alert_payload.get("postedAt", now)
+            seen_at = posted_at if restored else now
 
             cities_raw = alert_payload.get("data") or alert_payload.get("cities", [])
             if isinstance(cities_raw, str):
                 cities_raw = [cities_raw]
+            if is_warning:
+                # Before the archive check: a warning that the first wave ended is
+                # in history, but after a restart the next wave still needs it.
+                store.remember_warning(alert_id, cities_raw, posted_at)
+            if alert_id in archived:
+                continue
             if not cities_raw:
                 logger.warning(f"EMPTY_PAYLOAD: {alert_id} ({a_type}) - No city data in payload.")
                 continue
 
             is_simulation = alert_payload.get("is_simulation", False)
-            allow_strategic = has_newsflash_in_batch or store.has_active_newsflash()
+            allow_strategic = (
+                has_newsflash_in_batch
+                or store.has_active_newsflash()
+                or (a_type == "missiles" and store.was_warned(cities_raw, posted_at))
+            )
             analysis = await processor.process(
                 a_type,
                 cities_raw,
@@ -171,6 +182,7 @@ async def _handle_clearance(
         # Compare standardized names on both sides: city_map keys are
         # standardized, all_cities names are display names with spaces.
         target_set = {standardize_name(c) for c in target_ended_cities}
+        store.forget_warnings(target_set)
         for eid, ev in active_events.items():
             if ev["end_time"] is None:
                 ev_cities = {standardize_name(c["name"]) for c in ev["data"].get("all_cities", [])}
@@ -186,6 +198,9 @@ async def _handle_clearance(
         return bool(ended_ids)
 
     if alert_id and alert_id in store:
+        store.forget_warnings({
+            standardize_name(c["name"]) for c in store[alert_id]["full_cities"] if c.get("name")
+        })
         await end_event(
             store, alert_id, now, db, telegram_notifier,
             lifecycle_status="cleared",
@@ -194,6 +209,7 @@ async def _handle_clearance(
         return True
 
     if (alert_id is None or alert_id not in store) and CLEARANCE_BROADCAST_ALL_WHEN_UNKNOWN_ID:
+        store.forget_warnings()
         for eid, ev in list(store.items()):
             if ev["end_time"] is None:
                 await end_event(store, eid, now, db, telegram_notifier, lifecycle_status="cleared")
@@ -209,7 +225,9 @@ async def _clear_towns(store, db, telegram_notifier, now, cleared_cities):
     One all-clear is split into several posts by region, and one alert can cover
     several regions. Each post removes its towns; an alert ends with its last town.
     """
-    newly = store.clear_towns({standardize_name(c) for c in cleared_cities})
+    cleared = {standardize_name(c) for c in cleared_cities}
+    store.forget_warnings(cleared)
+    newly = store.clear_towns(cleared)
     for eid, towns in newly.items():
         ev = store[eid]
         if not ev["data"]["all_cities"]:

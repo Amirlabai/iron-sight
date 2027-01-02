@@ -5,7 +5,8 @@ from datetime import datetime
 from aiohttp import web
 import aiohttp_cors
 from src.api.history_operator import HistoryOperatorAPI
-from src.utils.config import ALLOWED_ORIGINS, WS_PORT, MISSION_KEY, TIMEZONE
+from src.api.mission_auth import is_authorized
+from src.utils.config import ALLOWED_ORIGINS, WS_PORT, TIMEZONE
 from src.utils.cluster_utils import build_merged_payloads
 from src.utils.observability import (
     http_observability_middleware,
@@ -237,7 +238,7 @@ class WebSocketManager:
 
     async def calibrate_handler(self, request):
         try:
-            if MISSION_KEY and request.headers.get("X-Mission-Key") != MISSION_KEY:
+            if not is_authorized(request):
                 return web.json_response({"error": "Unauthorized"}, status=401)
             return web.json_response({"status": "SUCCESS"})
         except Exception as e:

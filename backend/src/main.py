@@ -23,6 +23,7 @@ from src.core.relay_ingest import ingest_relay_batch
 from src.api.ws_manager import WebSocketManager
 from src.services.push_manager import PushManager
 from src.services.telegram_notifier import TelegramNotifier
+from src.services.post_archive import PostArchive
 from src.services.telegram_source import TelegramAlertSource
 from src.utils.kfar_kama import collect_active_track_ids
 from src.utils.cluster_utils import build_merged_payloads
@@ -130,12 +131,13 @@ async def main():
             await broadcast_active()
         return not failed and now > missing_until
 
-    tg_source = None
+    tg_source = post_archive = None
     if ALERT_SOURCE == "telegram":
         tg_source = TelegramAlertSource(
             TELEGRAM_ALERT_CHANNEL, poll_seconds=TELEGRAM_POLL_SECONDS, tz=TIMEZONE,
             restore_window=INACTIVITY_TIMEOUT,
         )
+        post_archive = PostArchive(tg_source, db)
         logger.info(f"ALERT_SOURCE: telegram channel={TELEGRAM_ALERT_CHANNEL} poll={TELEGRAM_POLL_SECONDS}s")
 
     source_name = "telegram" if tg_source is not None else "relay" if RELAY_URL else "none"
@@ -167,7 +169,10 @@ async def main():
             alerts = await tg_source.poll(session)
             healthy, last_good_fetch = tg_source.healthy, tg_source.last_ok
             # Also when unhealthy: what it returns was really read, and some of it only once.
-            return await ingest(alerts) and healthy
+            try:
+                return await ingest(alerts) and healthy
+            finally:
+                post_archive.flush()  # background task, does not wait; after the alerts
 
         if not RELAY_URL:
             if poll_counter % POLL_HEARTBEAT_EVERY == 0:
