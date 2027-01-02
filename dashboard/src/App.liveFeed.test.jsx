@@ -71,6 +71,7 @@ beforeEach(async () => {
   globalThis.__APP_VERSION__ = 'test';
   sockets.length = 0;
   resetWsFailStreak();
+  vi.spyOn(Math, 'random').mockReturnValue(0);
   sessionStorage.clear();
   localStorage.setItem('iron_sight_prefs_ui', JSON.stringify({ wizardDismissed: true }));
   vi.stubGlobal('WebSocket', FakeWebSocket);
@@ -89,6 +90,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -200,6 +202,20 @@ describe('silent socket', () => {
     expect(sockets).toHaveLength(2);
     await connect(list(ALERT), health());
     expect(banner()).toBeNull();
+  });
+
+  it('waits up to 15 s longer, so that dashboards do not reconnect together', async () => {
+    Math.random.mockReturnValue(1);
+    await connect(list(ALERT), health());
+    const first = socket();
+    await wait(59_900);
+    expect(first.readyState).toBe(FakeWebSocket.OPEN);
+    await wait(200);
+    expect(first.readyState).toBe(FakeWebSocket.CLOSED);
+    await wait(4_300);
+    expect(sockets).toHaveLength(1);
+    await wait(200);
+    expect(sockets).toHaveLength(2);
   });
 
   it('is left alone while any message arrives', async () => {

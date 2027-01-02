@@ -32,7 +32,7 @@ import { useAlertPreferences } from '../hooks/useAlertPreferences';
 import { useThemeMode } from '../hooks/useThemeMode';
 import { agentDebugBurst, agentDebugLog, WS_MESSAGE_BURST } from '../utils/agentDebugLog';
 import { hasSessionBooted, markSessionBooted } from '../utils/sessionBoot';
-import { consumeWsReconnectDelayMs, resetWsFailStreak } from '../utils/wsReconnect';
+import { SOCKET_SILENCE_JITTER_MS, consumeWsReconnectDelayMs, resetWsFailStreak } from '../utils/wsReconnect';
 import { lruAdd, clearLruSet } from '../utils/lruSet';
 import { sortEventsByLatestFirst } from '../utils/formatters';
 import { useLiveFeed } from '../hooks/useLiveFeed';
@@ -263,7 +263,10 @@ export function TacticalProvider({ children }) {
     const noteSocketActivity = () => {
       lastMessageAt = Date.now();
       clearTimeout(silenceTimer);
-      silenceTimer = setTimeout(dropSilentSocket, SOCKET_SILENCE_MS);
+      silenceTimer = setTimeout(
+        dropSilentSocket,
+        SOCKET_SILENCE_MS + Math.random() * SOCKET_SILENCE_JITTER_MS,
+      );
     };
 
     /** Timers freeze while a phone sleeps: check now, and do not wait out a pending reconnect. */

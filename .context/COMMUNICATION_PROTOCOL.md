@@ -31,7 +31,7 @@ Distributing strategic intelligence to the dashboard via WebSockets.
 *   **On connect** the server sends `multi_alert` first, also with an empty list, then `history_sync`. An alert that ended while a client was away is thus removed.
     *   Exception: a server that restarted has an empty list because it has not read its alert source yet. Until its first `OPERATIONAL` `health_status` it sends no empty list, so a restart does not clear real alerts on any dashboard, old or new.
     *   With that first `OPERATIONAL` message, if there are no active alerts, it first sends an empty `multi_alert` to all clients.
-*   **Silent connection**: if no message of any kind arrives for 45 s, the dashboard closes the socket and reconnects. The reconnect delay (3 s, then up to 60 s) starts again from 3 s only after a `health_status`, not after each open.
+*   **Silent connection**: if no message of any kind arrives for 45 to 60 s (45 s plus a random part), the dashboard closes the socket and reconnects. The reconnect delay (3 s, then up to 60 s, plus a random 0 to 50%) starts again from 3 s only after a `health_status`, not after each open.
 *   **Alert Object**:
     *   `id`: Current active ID.
     *   `all_cities`: Array of mapping objects (Name + Lat/Lon).
