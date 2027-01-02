@@ -8,6 +8,22 @@ Production live: Render backend + Vercel dashboard (`iron-sight-drab.vercel.app`
 
 ## Recently completed
 
+### Alert settings that tell the truth, and no blank app on Android (2027-01-02)
+
+- Cause: with location refused, the setup wizard still said "Location: On" and offered "Near me", which then never alerted. The settings panel sent the old scope and radius to the push server and put them back on screen. On iPhone the notification button did nothing.
+- `useAlertPreferences.js`, `AlertPreferencesWizard.jsx`, `AlertPreferencesPanel.jsx`: the real reason is shown, and the scope goes back to All alerts without location permission. The newest choice is the last one the server receives, and a failed update is shown with "Try again". iPhone shows the "Add to Home Screen" steps.
+- `alertMatching.js`: "Near me" and "Exact location" also alert in the app while the position is not known.
+- Cause of the blank app: Chrome on Android throws an error on `new Notification()`, and nothing caught errors, so one alert in the background removed the whole app.
+- `alertNotification.js`: the notification goes through the service worker, with the same tag as the push, so the same alert shows one notification. A failure is only logged. The sound, the map and the list do not wait for it.
+- `ErrorBoundary.jsx`, `ErrorNotices.jsx`, `App.jsx`, `main.jsx`: if one part breaks, the others stay and a strip under the header names it, with a RELOAD button. If everything breaks, the screen says that alerts are not being shown.
+- `mapGeometry.js`, `mapZoomPresets.js`: a coordinate that is not a number is skipped and no longer stops the app. If the distance to an alert cannot be judged, the person is alerted.
+- Tests: `alertSettings.test.jsx`, `pushSync.test.jsx`, `alertNotification.test.js`, `TacticalProvider.notification.test.jsx`, `ErrorBoundary.test.jsx`, `App.errorBoundary.test.jsx`, `alertMatching.test.js`, `mapGeometry.test.js`.
+- [ ] Check on a real Android phone: an alert while the app is in the background, and a tap on the notification.
+- [ ] Check on a real iPhone: Add to Home Screen, then turn notifications on.
+- [ ] The push server has no order number for settings, so after a reload or a gateway timeout an old request can still be written last.
+- [ ] The backend scope check does not alert for an event without usable coordinates.
+- [ ] One event that breaks the map stops the whole map until a reload.
+
 ### Alert in words on the phone (2027-01-02)
 
 - Cause: on a phone the sheet is fully hidden, so a live alert was only red shapes on the map. On a first visit the setup wizard covered the map during the alert.

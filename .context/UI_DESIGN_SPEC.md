@@ -44,7 +44,7 @@ This document defines the mandatory UI design standards and color palettes for t
 
 ### **B2. PART OF THE APP STOPPED (`ErrorNotices.jsx`)**
 *   **Whole app:** full screen on `--bg-primary`, orange title `IRON SIGHT STOPPED WORKING`, the words "Alerts are not being shown. Reload the page." and a `RELOAD` button (`.return-live-btn`). Plain markup: no context, router, map or icons.
-*   **One part:** same orange strip as "No live data" under the header, `PART OF THE APP STOPPED`, with the names of the stopped parts and a `RELOAD` button. It is in the page flow and never over the map.
+*   **One part:** same orange strip as "No live data" under the header, `PART OF THE APP STOPPED`, with the names of the stopped parts and a `RELOAD` button. It is in the page flow and never over the map. If there is no live data too, both strips show. A stopped footer, cookie notice or page information shows no strip.
 *   **Map:** the empty map area says `MAP STOPPED`, "Alerts are not drawn here".
 *   **Never** write anything here that can be read as "no alerts". Never reload without a tap.
 

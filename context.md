@@ -59,8 +59,9 @@ Real-time tactical intelligence for the Israeli theater. Ingests Pikud HaOref al
 - Mobile shell: fixed bottom sheet, motion-value drag, 45px header — see Mobile Shell Spec.
 - Alert prefs: scoped push (all/radius/exact), partitioned localStorage/sessionStorage, optional Telegram Kfar Kama alerts.
 - Alert scope without a known position: the dashboard (`matchesAlertScope`) alerts for everything and asks the push server for all alerts until a position is known. The backend (`alert_matching.py`) returns no match for radius/exact without a position.
+- Coordinates that are not numbers are skipped (`readEventPoints` in `mapGeometry.js`). If the distance to an event cannot be judged (no usable coordinates, or some unreadable), a radius/exact scope alerts. The backend returns no match, or fails, in that case.
 - In-page alert notification (tab hidden): `showAlertNotification` goes through the service worker, because Chrome for Android throws on `new Notification()`. It has the same tag and options as the push in `sw.js`, so a person with push on gets one notification per alert. It never throws and is never awaited.
-- A render error is kept inside one part by `ErrorBoundary`. The outermost one is in `main.jsx`. It offers a reload and never reloads by itself.
+- A render error is kept inside one part by `ErrorBoundary`. One is around each part in `App.jsx`, one around the dashboard (below `TacticalProvider`, so the connection and the sound go on) and the outermost in `main.jsx`. They offer a reload and never reload by themselves.
 - Simulation (`is_simulation`): dashboard WebSocket only; no Web Push, Telegram, salvo persist, or `event_logs` lifecycle writes. Local relay: `backend/simulator/` on `127.0.0.1:8081` with `IRON_SIGHT_DEV=1` and matching `RELAY_AUTH_KEY`.
 
 ## Frontend module map
