@@ -28,6 +28,7 @@ import { useSyncRefs } from '../hooks/useSyncRefs';
 import missileSound from '../assets/sounds/missile_alert.mp3';
 import droneSound from '../assets/sounds/hostileAircraftIntrusion_alert.mp3';
 import { filterEventsByScope, matchesAlertScope, buildAlertNotifyKey } from '../utils/alertMatching';
+import { showAlertNotification } from '../utils/alertNotification';
 import { useAlertPreferences } from '../hooks/useAlertPreferences';
 import { useThemeMode } from '../hooks/useThemeMode';
 import { agentDebugBurst, agentDebugLog, WS_MESSAGE_BURST } from '../utils/agentDebugLog';
@@ -103,21 +104,16 @@ function useScopedNotifications(liveEvents, alertPrefs) {
       const key = buildAlertNotifyKey(event);
       if (!lruAdd(NOTIFIED_KEYS, key)) return;
 
-      const match = matchesAlertScope(alertPrefs?.location, event, {
-        scope: alertPrefs?.scope || 'all',
-        radiusKm: alertPrefs?.radiusKm,
-      });
-      if (!match) return;
-      const cities = (event.all_cities || []).slice(0, 3).map((c) => (typeof c === 'object' ? c.name : c)).filter(Boolean);
-      const body = cities.length ? cities.join(', ') : 'Active threat detected';
-
-      if (document.hidden) {
-        new Notification(`IRON SIGHT — ${event.title || 'Alert'}`, {
-          body,
-          icon: '/icon-192.png',
-          tag: event.id,
+      let match = true; // an alert that cannot be judged is shown
+      try {
+        match = matchesAlertScope(alertPrefs?.location, event, {
+          scope: alertPrefs?.scope || 'all',
+          radiusKm: alertPrefs?.radiusKm,
         });
+      } catch (err) {
+        console.warn('Alert scope check failed:', err);
       }
+      if (match && document.hidden) showAlertNotification(event);
     });
   }, [liveEvents, alertPrefs]);
 }
