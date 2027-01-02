@@ -63,8 +63,7 @@ def _send_webpush_sync(subscription_info, payload):
     )
 
 
-# Strict, so that every URL parser finds the same host: no user name, no other port, and no
-# spaces, backslashes or control characters. Browsers give endpoints in this form.
+# Only the plain form that browsers give.
 _ENDPOINT_RE = re.compile(r"https://([A-Za-z0-9][A-Za-z0-9.\-]*)(?::443)?(?:[/?#][!-\[\]-~]*)?")
 
 
