@@ -4,7 +4,8 @@ import { motion, AnimatePresence, useDragControls, useMotionValue, animate } fro
 import {
   Activity, ShieldAlert, Navigation2, RotateCcw, History,
   Clock,
-  Rocket, Plane, Zap, Wind, Users, Waves
+  Rocket, Plane, Zap, Wind, Users, Waves,
+  TriangleAlert
 } from 'lucide-react';
 import { useTactical } from '../../context/TacticalContext';
 import { formatTime, formatDateTime, dateToDisplay, displayToDate } from '../../utils/formatters';
@@ -17,6 +18,10 @@ import {
 import { calculateTimeframeMapConfig } from '../../utils/mapGeometry';
 import { ORIGIN_FILTER_OPTIONS } from '../../utils/mapZoomPresets';
 import { agentDebugBurst, agentDebugLog } from '../../utils/agentDebugLog';
+import { FEED_LIVE, FEED_NO_DATA } from '../../utils/liveFeed';
+import {
+  getEmptyStateLabel, getLastUpdateLabel, getThreatCountLabel, NO_DATA_WARNING,
+} from '../../utils/statusLabels';
 import { useViewportSize } from '../../hooks/useViewportSize';
 import DateRangeFilter from './DateRangeFilter';
 import FilterCarousel, { isTimeframePreset } from './FilterCarousel';
@@ -58,6 +63,7 @@ export default function Sidebar() {
     mergeTimeFrameClusters, setMergeTimeFrameClusters, setViewMode, setMapConfig,
     renderableEvents, sidebarEvents,
     historyHasMore, historyLoadingMore, loadMoreHistory,
+    liveFeed,
   } = useTactical();
 
   const [expandedId, setExpandedId] = React.useState(null);
@@ -66,6 +72,9 @@ export default function Sidebar() {
   React.useEffect(() => {
     setExpandedId(null);
   }, [historyFilter]);
+
+  const noLiveData = liveFeed.state === FEED_NO_DATA;
+  const threatCount = (count) => getThreatCountLabel(count, liveEvents.length, liveFeed.state);
 
   const dragControls = useDragControls();
   const sheetY = useMotionValue(0);
@@ -201,16 +210,25 @@ export default function Sidebar() {
         <AnimatePresence mode={isMobile ? 'sync' : 'wait'}>
           {activeTab === 'live' ? (
             <motion.div key="live-tab" initial={isMobile ? false : { opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={isMobile ? undefined : { opacity: 0, x: -20 }} className="live-panel">
-              <div className="stats-card">
+              <div className={`stats-card${liveFeed.state === FEED_LIVE ? '' : ' untrusted'}`}>
                 <div className="card-header"><Navigation2 size={20} /><h2>ACTIVE THREATS</h2></div>
                 <div className="stats-grid">
-                  <div className="stat-item"><span className="label">EVENTS</span><span className="value">{liveEvents.length}</span></div>
-                  <div className="stat-item"><span className="label">CLUSTERS</span><span className="value">{totalClusters}</span></div>
-                  <div className="stat-item"><span className="label">TARGETS</span><span className="value">{totalTargets}</span></div>
+                  <div className="stat-item"><span className="label">EVENTS</span><span className="value">{threatCount(liveEvents.length)}</span></div>
+                  <div className="stat-item"><span className="label">CLUSTERS</span><span className="value">{threatCount(totalClusters)}</span></div>
+                  <div className="stat-item"><span className="label">TARGETS</span><span className="value">{threatCount(totalTargets)}</span></div>
                 </div>
               </div>
               {liveEvents.length === 0 ? (
-                <div className="empty-state"><RotateCcw size={48} color="#333" /><p>MONITORING AIRSPACE</p></div>
+                <div className={`empty-state${noLiveData ? ' no-live-data' : ''}`}>
+                  {noLiveData ? <TriangleAlert size={48} /> : <RotateCcw size={48} color="#333" />}
+                  <p>{getEmptyStateLabel(liveFeed.state)}</p>
+                  {noLiveData && (
+                    <>
+                      <p className="no-live-data-detail">{NO_DATA_WARNING}</p>
+                      <p className="no-live-data-detail">{getLastUpdateLabel(liveFeed.lastUpdateAt)}</p>
+                    </>
+                  )}
+                </div>
               ) : (
                 <div className="alerts-list">
                   {liveEvents.map((ev, evIdx) => {

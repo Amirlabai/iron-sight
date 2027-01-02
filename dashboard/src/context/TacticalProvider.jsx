@@ -35,6 +35,8 @@ import { hasSessionBooted, markSessionBooted } from '../utils/sessionBoot';
 import { consumeWsReconnectDelayMs, resetWsFailStreak } from '../utils/wsReconnect';
 import { lruAdd, clearLruSet } from '../utils/lruSet';
 import { sortEventsByLatestFirst } from '../utils/formatters';
+import { useLiveFeed } from '../hooks/useLiveFeed';
+import { feedClosed, feedOpened, receiveAlertList, receiveHealth } from '../utils/liveFeed';
 
 const MAX_ORIGIN_AUTO_PAGES = 8;
 
@@ -158,6 +160,8 @@ export function TacticalProvider({ children }) {
   const { prefs: alertPrefs } = alertPrefsApi;
   const { themeMode, isLightMode, toggleThemeMode } = useThemeMode();
   const alertPrefsRef = useRef(alertPrefs);
+  const { liveFeed, feedRef, updateFeed } = useLiveFeed();
+  const liveEventsRef = useRef(liveEvents);
 
   useAudioEngine(liveEvents, isMuted, alertPrefs);
   useScopedNotifications(liveEvents, alertPrefs);
@@ -213,6 +217,27 @@ export function TacticalProvider({ children }) {
       }, delayMs);
     };
 
+    /** Replace the live list with the server's list; no-op when it did not change. */
+    const applyLiveEvents = (events) => {
+      if (events === liveEventsRef.current) return;
+      liveEventsRef.current = events;
+      setLiveEvents(events);
+      // An emptied list must not move the map away from an open archive event.
+      if (events.length === 0 && viewModeRef.current !== 'live') return;
+
+      const newConfig = resolveMapConfig(events, alertPrefsRef.current);
+      setMapConfig((prev) => {
+        if (
+          prev.center[0] === newConfig.center[0] &&
+          prev.center[1] === newConfig.center[1] &&
+          prev.zoom === newConfig.zoom
+        ) {
+          return prev;
+        }
+        return newConfig;
+      });
+    };
+
     const openSocket = () => {
       if (disposed) return;
       if (wsConnectingRef.current) return;
@@ -240,6 +265,7 @@ export function TacticalProvider({ children }) {
         wsConnectingRef.current = false;
         resetWsFailStreak();
         setIsConnected(true);
+        updateFeed(feedOpened(feedRef.current));
         setLoadingProgress((p) => p + 30);
       };
 
@@ -283,22 +309,13 @@ export function TacticalProvider({ children }) {
           setLoadingProgress(100);
           setIsReady(true);
         } else if (data.type === 'multi_alert') {
-          const events = sortEventsByLatestFirst(data.events || []);
-          setLiveEvents(events);
-
-          const newConfig = resolveMapConfig(events, alertPrefsRef.current);
-          setMapConfig((prev) => {
-            if (
-              prev.center[0] === newConfig.center[0] &&
-              prev.center[1] === newConfig.center[1] &&
-              prev.zoom === newConfig.zoom
-            ) {
-              return prev;
-            }
-            return newConfig;
-          });
+          const incoming = sortEventsByLatestFirst(data.events || []);
+          const next = receiveAlertList(feedRef.current, liveEventsRef.current, incoming);
+          updateFeed(next.feed);
+          applyLiveEvents(next.events);
         } else if (data.type === 'reset') {
-          setLiveEvents([]);
+          liveEventsRef.current = [];
+          setLiveEvents(liveEventsRef.current);
           clearLruSet(SEEN_ALERTS);
           clearLruSet(NOTIFIED_KEYS);
           if (viewModeRef.current === 'live') {
@@ -314,6 +331,9 @@ export function TacticalProvider({ children }) {
             status: data.status,
             source: data.upstream_source || 'OPERATIONAL',
           });
+          const next = receiveHealth(feedRef.current, liveEventsRef.current, data.status, Date.now());
+          updateFeed(next.feed);
+          applyLiveEvents(next.events);
         }
       };
 
@@ -322,6 +342,7 @@ export function TacticalProvider({ children }) {
         wsConnectingRef.current = false;
         if (ws.current === socket) ws.current = null;
         setIsConnected(false);
+        updateFeed(feedClosed(feedRef.current));
         scheduleReconnect();
       };
 
@@ -352,7 +373,7 @@ export function TacticalProvider({ children }) {
       }
       wsConnectingRef.current = false;
     };
-  }, []);
+  }, [feedRef, updateFeed]);
 
   useEffect(() => {
     if (isReadyRef.current) return undefined;
@@ -736,6 +757,7 @@ export function TacticalProvider({ children }) {
     themeMode,
     isLightMode,
     toggleThemeMode,
+    liveFeed,
   }), [
     liveEvents, history, viewMode, archiveEvent, mapConfig,
     isConnected, activeTab, isReady, isMuted, loadingProgress,
@@ -752,6 +774,7 @@ export function TacticalProvider({ children }) {
     themeMode,
     isLightMode,
     toggleThemeMode,
+    liveFeed,
     fetchHistory, loadMoreHistory,
     selectArchive, toggleCity, toggleRegion, toggleExpand,
     returnToLive, runSandboxAnalysis, handleTabChange,

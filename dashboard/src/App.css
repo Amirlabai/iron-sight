@@ -495,6 +495,33 @@ html[data-theme='light'] .tab-btn.active {
     font-family: 'JetBrains Mono', monospace;
 }
 
+/* No live data: counters are last known or unknown, never a trustworthy zero. */
+.stats-card.untrusted .stat-item .value {
+    color: var(--text-sub);
+    opacity: 0.6;
+}
+
+.empty-state.no-live-data {
+    color: #ff944d;
+}
+
+.empty-state.no-live-data p {
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.empty-state.no-live-data .no-live-data-detail {
+    margin-top: 4px;
+    color: var(--text-main);
+    font-size: 13px;
+    font-weight: 400;
+    letter-spacing: 0.5px;
+}
+
+html[data-theme='light'] .empty-state.no-live-data {
+    color: #c2410c;
+}
+
 .alert-info h3 {
     font-size: 15px;
     font-weight: 700;

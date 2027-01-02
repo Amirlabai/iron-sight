@@ -14,12 +14,15 @@ import { TacticalProvider } from './context/TacticalProvider';
 import { useTactical } from './context/TacticalContext';
 import MapViewer from './components/Map/MapViewer';
 import Sidebar from './components/Sidebar/Sidebar';
+import NoLiveDataBanner from './components/LiveData/NoLiveDataBanner';
 import TacticalClock from './components/Header/TacticalClock';
 import { useMobileLayout } from './hooks/useMobileLayout';
 import { useCookieConsent } from './hooks/useCookieConsent';
 import { agentDebugLogThrottled } from './utils/agentDebugLog';
+import { FEED_NO_DATA } from './utils/liveFeed';
 import {
   getLiveStatusPillAriaLabel,
+  getLiveStatusPillClass,
   getLiveStatusPillLabel,
 } from './utils/statusLabels';
 import About from './pages/About';
@@ -71,6 +74,7 @@ function TacticalDashboard() {
     alertPrefsApi,
     isLightMode,
     toggleThemeMode,
+    liveFeed,
   } = useTactical();
 
   const {
@@ -128,7 +132,7 @@ function TacticalDashboard() {
         Skip to content
       </a>
       <div className={`dashboard-container ${viewMode} ${isSidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}>
-        <header className="premium-header" aria-hidden={!isReady}>
+        <header className={`premium-header${liveFeed.state === FEED_NO_DATA ? ' has-no-data' : ''}`} aria-hidden={!isReady}>
           <div className="header-bar">
             <div className="logo-section">
               <picture>
@@ -177,16 +181,17 @@ function TacticalDashboard() {
 
               {viewMode === 'live' && (
                 <div
-                  className={`status-pill ${isConnected ? (tacticalHealth.status === 'DEGRADED' ? 'degraded' : 'online') : 'offline'}`}
-                  aria-label={getLiveStatusPillAriaLabel(isConnected, tacticalHealth)}
+                  className={`status-pill ${getLiveStatusPillClass(liveFeed.state)}`}
+                  aria-label={getLiveStatusPillAriaLabel(isConnected, tacticalHealth, { liveFeed })}
                 >
                   <div className="pulse-dot"></div>
-                  {getLiveStatusPillLabel(isConnected, tacticalHealth, { compact: statusCompact })}
+                  {getLiveStatusPillLabel(isConnected, tacticalHealth, { compact: statusCompact, liveFeed })}
                 </div>
               )}
 
             </div>
           </div>
+          <NoLiveDataBanner liveFeed={liveFeed} />
         </header>
 
         <main id="main-content" className="main-content" aria-hidden={!isReady}>
